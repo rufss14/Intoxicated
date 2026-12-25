@@ -73,8 +73,11 @@ while you are not looking at it.
   whenever you like; the macro keeps running, and **View** beside the option shows it again.
   You start the macro itself there. While it plays, your mouse and keyboard do nothing in the
   game's window, and only left clicks work in the macro's. Press Stop or F3 to take over; F1 to
-  F3 work in both windows. Pausing does not unlock them. The macro cannot restart Sober after a kick;
-  press Play again. Macros can get an account moderated.
+  F3 work in both windows. Pausing does not unlock them. Macros can get an account moderated.
+  - Press Start in the macro and it opens the game itself if Sober is closed or on Roblox's home
+    page. It also closes and reopens this instance's Sober to change servers or rejoin.
+  - If you stop Sober in Intoxicated, the macro cannot open it again until you press Start in the
+    macro or Play here.
 - Stop the desktop before renaming or deleting the instance, or changing the option.
 - If programs are missing, the option is greyed out and the command to install them is below it.
 

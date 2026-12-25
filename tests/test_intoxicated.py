@@ -2,6 +2,7 @@ import os
 import sys
 import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +11,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import desktop
 import intoxicated as app
+import macro_bridge
 import sober_data as data
 
 
@@ -191,6 +193,7 @@ class Tests(unittest.TestCase):
               mock.patch.object(desktop, "start"),
               mock.patch.object(desktop, "move_to_side"),
               mock.patch.object(desktop, "view") as view,
+              mock.patch.object(app, "start_bridge", return_value=["--bridge"]),
               mock.patch.object(app, "run_on_desktop") as on_desktop,
               mock.patch.object(app.subprocess, "Popen") as popen):
             popen.return_value.pid = os.getpid()
@@ -202,6 +205,12 @@ class Tests(unittest.TestCase):
                 self.assertEqual(on_desktop.called, separate and macro)
                 inst.pid_file.unlink()
             self.assertEqual(view.call_args.args[1], "side")
+            self.assertEqual(on_desktop.call_args.args[1][-2:], ["--bridge", app.MACRO_ID])
+            on_desktop.reset_mock()
+            app.run("alt", macro=False)
+            on_desktop.assert_not_called()
+            inst.pid_file.unlink()
+            app.start_macro("alt")
             self.assertIn("--env=LD_LIBRARY_PATH=/app/lib", on_desktop.call_args.args[1])
             self.assertIn("--no-session-bus", on_desktop.call_args.args[1])
             inst.update(separate_desktop=False)
@@ -234,6 +243,102 @@ class Tests(unittest.TestCase):
             app.apply_mutes([app.Instance("a"), app.Instance("b")])
         self.assertEqual([c.args[0][1:] for c in run.call_args_list[1:]],
                          [["set-sink-input-mute", "5", "1"]])
+    def test_bridge_understands_only_what_the_macro_needs(self):
+        sober, link = app.APP_ID, "roblox://placeId=1&gameInstanceId=a-b"
+        host = ["--host", "--directory=/x", "--clear-env", "--env=PATH=/evil"]
+        for args, pid, expected in (
+                (["flatpak", "run", sober], None, ("open", None)),
+                (["flatpak", "run", "--socket=x11", sober, link], None, ("open", link)),
+                (["flatpak", "kill", sober], 7, ("close", None)),
+                (["kill", "-TERM", "7"], 7, ("close", None)),
+                (["flatpak", "ps", "--columns=application,pid,child-pid"], 7,
+                 ("answer", (0, f"{sober}\t7\t7\n"))),
+                (["flatpak", "ps", "--columns=application,pid,child-pid"], None,
+                 ("answer", (0, ""))),
+                (["pgrep", "-u", "1000", "-x", "sober"], 7, ("answer", (0, "7\n"))),
+                (["pgrep", "-u", "1000", "-x", "sober"], None, ("answer", (1, "")))):
+            self.assertEqual(macro_bridge.understand(host + args, pid), expected)
+        for args in ([], ["flatpak", "run", "org.example.Other"], ["flatpak", "kill", "other"],
+                     ["flatpak", "run", "--command=sh", "org.example.Other", sober],
+                     ["flatpak", "run", sober, link, "more"], ["kill", "-TERM", "8"],
+                     ["kill", "-0", "7"], ["sh", "-c", "touch /tmp/x"], ["hyprctl", "dispatch"],
+                     ["flatpak", "override", sober]):
+            self.assertEqual(macro_bridge.understand(host + args, 7), ("answer", (1, "")))
+
+    def test_bridge_opens_and_closes_only_its_instance(self):
+        inst = self.make("alt")
+        self.open_desktop(inst)
+        bridge, calls = macro_bridge.Bridge(inst), []
+        here = desktop.folder(inst)
+
+        def run(name, link, macro):
+            calls.append(("run", name, link, macro))
+            inst.pid_file.write_text(f"{os.getpid()} {app.start_time(os.getpid())}")
+
+        def stop(name, by_user):
+            calls.append(("stop", name, by_user))
+            inst.pid_file.unlink()
+
+        def ask(*args):
+            # The answer to an open request only comes when Sober ends.
+            asking = threading.Thread(target=lambda: answers.append(bridge.handle(list(args))),
+                                      daemon=True)
+            asking.start()
+            asking.join(0.3)
+            return asking
+
+        answers, a, b = [], "roblox://placeId=1", "roblox://placeId=2"
+        opening = ["flatpak", "run", app.APP_ID]
+        with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop)):
+            first = ask(*opening, a)
+            ask(*opening, a)  # repeated while the window is still opening
+            self.assertEqual(calls, [("run", "alt", a, False)])
+            self.assertTrue(first.is_alive())
+            ask(*opening, b)
+            self.assertEqual(calls[1:], [("stop", "alt", False), ("run", "alt", b, False)])
+            self.assertEqual(bridge.handle(["flatpak", "kill", app.APP_ID]), (0, ""))
+            first.join(1)
+            self.assertFalse(first.is_alive())
+            calls.clear()
+            # Links with a login ticket, or that are not Roblox links, never get through.
+            for bad in ("roblox://placeId=1&ticket=x", "https://example.com"):
+                self.assertEqual(bridge.handle([*opening, bad])[0], 1)
+            # After the user stops Sober, only a new Start in the macro opens it again.
+            (here / "locked").touch()
+            os.utime(here / "locked", (1, 1))
+            (here / app.STOPPED).touch()
+            self.assertEqual(bridge.handle([*opening, a])[0], 1)
+            self.assertEqual(calls, [])
+            os.utime(here / "locked", (2**32, 2**32))
+            ask(*opening, a)
+            self.assertEqual(calls, [("run", "alt", a, False)])
+            inst.pid_file.unlink()
+            desktop.save_state(inst, {})
+            self.assertEqual(bridge.handle([*opening, a])[0], 1)  # the desktop was stopped
+
+    def test_home_page_is_recognised(self):
+        home = 'info: app_interface$json: {"place_id":"0","type":"game_loaded"}\n'
+        game = home.replace('"0"', '"123"')
+        joining = "info: Roblox: 1,2 [FLog::SingleSurfaceApp] launchUGCGame: (stage:LuaApp).\n"
+        for text, expected in ((home, True), (game + home, True), (home + game, False),
+                               (home + joining, False), ("", False),
+                               (f"info: Roblox: chat {home}", False)):
+            self.assertEqual(data.on_home_page(text), expected, text)
+
+    def test_only_the_user_stopping_holds_the_macro(self):
+        inst = self.make("alt")
+        self.open_desktop(inst)
+        for by_user in (False, True):
+            proc = app.subprocess.Popen(["sh", "-c", "sleep 30 & wait"])
+            try:
+                inst.pid_file.write_text(f"{proc.pid} {app.start_time(proc.pid)}")
+                while not Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text():
+                    pass
+                app.stop("alt", by_user=by_user)
+            finally:
+                proc.kill()
+                proc.wait()
+            self.assertEqual((desktop.folder(inst) / app.STOPPED).exists(), by_user)
 
     def test_locked_desktop_drops_input(self):
         def key(down, sym, qemu=False):

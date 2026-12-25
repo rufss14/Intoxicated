@@ -4,6 +4,7 @@
 Each instance gets its own HOME and its own private network. Sober is never modified.
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import desktop
@@ -32,6 +34,8 @@ MACRO = ["flatpak", "run", "--nodevice=all", "--device=dri", "--nosocket=wayland
          # Not part of the fence: without it, the macro does not find its own ONNX Runtime, and
          # its text reading and buff detection stay off.
          "--env=LD_LIBRARY_PATH=/app/lib", MACRO_ID]
+# In a desktop's folder: the user stopped Sober, so the macro may not simply open it again.
+STOPPED = "stopped-by-user"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 
 
@@ -299,8 +303,28 @@ def set_muted(name, on):
     apply_mutes([inst])
 
 
-def run(name, uri=None):
+@contextmanager
+def starting(inst):
+    """Hold while starting an instance: the user and Revolution Macro may both try at once."""
+    with open(inst.dir / ".starting", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def run(name, uri=None, macro=True):
+    """Start an instance. macro=False leaves Revolution Macro alone even if it is chosen."""
     inst = Instance(name).require()
+    with starting(inst):
+        start_sober(inst, uri)
+    if macro and inst.meta["separate_desktop"] and inst.meta["start_macro"]:
+        try:
+            start_macro(name)
+        except (Error, OSError) as e:
+            raise Error(f"Sober started, but Revolution Macro did not: {e}") from None
+
+
+def start_sober(inst, uri):
+    name = inst.name
     if inst.pid:
         raise Error(f"{name} is already running")
     if uri:
@@ -317,6 +341,7 @@ def run(name, uri=None):
     flags.append(f"--env=PULSE_PROP=application.id={sound_id(inst)}")
     if inst.meta["separate_desktop"]:
         desktop.start(inst)
+        (desktop.folder(inst) / STOPPED).unlink(missing_ok=True)
         env = desktop.environment(inst, env)
         # Sober prefers Wayland, which would open it on the user's own desktop.
         flags += ["--nosocket=wayland", "--socket=x11"]
@@ -334,11 +359,6 @@ def run(name, uri=None):
         inst.update(session_open=True, session_boot=boot_id(), last_started=int(time.time()),
                     stop_requested=False, unexpected=False)
         print(f"Started {name}")
-        if inst.meta["separate_desktop"] and inst.meta["start_macro"]:
-            try:
-                start_macro(name)
-            except (Error, OSError) as e:
-                raise Error(f"Sober started, but Revolution Macro did not: {e}") from None
         return
     lines = sober_data.redact(sober_data.tail(inst.log)).strip().splitlines()
     raise Error(f"Sober did not start: {lines[-1] if lines else 'no error message'}")
@@ -368,11 +388,13 @@ def start_many(names, delay, progress, cancelled=lambda name: False):
             progress(name, True)
 
 
-def stop(name):
+def stop(name, by_user=True):
     inst = Instance(name).require()
     pid = inst.pid
     if not pid:
         raise Error(f"{name} is not running")
+    if by_user and desktop.running(inst):
+        (desktop.folder(inst) / STOPPED).touch()
     inst.update(stop_requested=True)
     # "flatpak kill" is unsafe here: pasta adds a PID namespace, so Flatpak records a
     # PID that means something else on the host. pasta's child is that namespace's
@@ -506,13 +528,34 @@ def start_macro(name):
         raise Error(f"turn on {name}'s separate desktop first")
     # Both use one pointer and keyboard, so the user's input is dropped while the macro plays.
     logs = inst.home / ".var/app" / MACRO_ID / ".local/state/RevolutionMacro/logs"
-    macro = desktop.lock_command(inst, logs, "INFO: Starting Macro", "INFO: Macro Stopped", MACRO)
+    cmd = [*MACRO[:-1], *start_bridge(inst), MACRO[-1]]
+    macro = desktop.lock_command(inst, logs, "INFO: Starting Macro", "INFO: Macro Stopped", cmd)
     # The macro holds macro.lock for as long as it runs.
     run_on_desktop(name, ["flock", "--nonblock", "--conflict-exit-code", "0",
                           str(desktop.folder(inst) / "macro.lock"), *macro])
     desktop.move_to_side(inst, "Revolution Macro")
     if not desktop.viewing(inst, "side"):
         desktop.view(inst, "side")
+
+
+def start_bridge(inst):
+    """Let the macro open its own Sober. Returns the sandbox options it needs for that.
+
+    The process ends with the desktop, and a second one for the same desktop ends at once.
+    """
+    import macro_bridge  # it imports this file
+    desktop.start(inst)
+    with open(desktop.folder(inst) / "programs.log", "a") as log:
+        proc = subprocess.Popen([sys.executable, "-B", macro_bridge.__file__, inst.name],
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                start_new_session=True)
+    sock, deadline = macro_bridge.folder(inst) / "bridge.sock", time.monotonic() + 5
+    while not desktop.accepts(sock):
+        if proc.poll() or time.monotonic() > deadline:
+            raise Error("the macro's connection to Sober did not start. "
+                        f"See {desktop.folder(inst) / 'programs.log'}")
+        time.sleep(0.05)
+    return macro_bridge.sandbox_options(inst)
 
 
 def run_on_desktop(name, command):

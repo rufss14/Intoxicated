@@ -75,7 +75,7 @@ your computer.
 1. Install the macro yourself from its [releases](https://github.com/nosyliam/revolution-macro/releases).
    This repository contains no macro files.
 2. On an instance's page, turn on **Separate desktop** and **Also start Revolution Macro**.
-3. Press **Play**, join the game, then press **Start** in the macro's window.
+3. Press **Play**, then press **Start** in the macro's window. It opens the game itself.
 
 **[Full setup guide, limits and problems](docs/revolution-macro.md)**
 
@@ -112,7 +112,7 @@ It is not a security sandbox. [Architecture](docs/architecture.md) has the detai
 ## Privacy
 
 Instances are stored in `~/.local/share/intoxicated`. That folder contains your logins, so treat it
-like a password. Intoxicated never reads the login cookies. Its only network requests fetch avatar
+like a password. Intoxicated never reads the login cookies. Its only own network requests fetch avatar
 pictures from Roblox, and you can turn those off.
 
 ## Credits

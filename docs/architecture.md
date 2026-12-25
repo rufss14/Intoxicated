@@ -76,6 +76,20 @@ unshare ... openbox            with our own config; also one for each "desktop e
   It is a separate process because Xlib ends its process when the X server goes away. The app asks 15
   times a second, 30 for the enlarged view, and only while its window can be seen. While the macro
   plays unseen it asks every five seconds, and compares checksums to spot a frozen game.
+- **Macro bridge:** Revolution Macro opens Sober with `flatpak-spawn --host flatpak run
+  org.vinegarhq.Sober roblox://placeId=…`, adding `&gameInstanceId=…` to change servers. A running
+  Sober cannot take a link, so it first closes it with `flatpak kill`, and it checks for Sober
+  with `flatpak ps` and `pgrep`. The real flatpak-spawn needs the session bus, which would let it
+  run anything on the host. `macro_bridge.py` puts a stand-in first in the macro's `PATH`, which
+  sends the command over a socket. The other side never runs it: it recognises these few commands,
+  answers the checks with this instance's PID, and uses `run()` and `stop()` on this instance.
+  Anything else fails.
+  - Opening waits until Sober ends, as `flatpak run` does.
+  - The same link again while Sober runs is a retry, so it does not restart Sober.
+  - `stopped-by-user` marks a stop from Intoxicated. The macro may not open Sober again until it
+    starts playing anew (`locked` is newer) or the user presses Play.
+  - With Sober on Roblox's home page, the macro waited over a minute for the game before it
+    reopened Sober. The bridge closes Sober at Start if its log ends on that page.
 - **Viewer speed:** 60 FPS, compressed. wayvnc's default is 30 FPS. 120 Hz gave an uneven
   81 FPS and no less delay. Uncompressed frames use less CPU but froze the picture for good while
   the game kept running: neatvnc 1.0.3 keeps its bandwidth estimate in an `int`, and raw frames

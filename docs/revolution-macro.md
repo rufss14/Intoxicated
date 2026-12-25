@@ -31,9 +31,9 @@ Intoxicated contains no part of Revolution Macro. You install it yourself, from 
 ## Play
 
 1. Press **Play**. The game starts on the hidden desktop, and the macro's window opens on yours.
-2. Press **View** beside "Desktop open" to see the game, and join Bee Swarm Simulator.
+2. Press **View** beside "Desktop open" to see the game.
 3. Set up the macro in its window. Each instance has its own macro settings and sign-in.
-4. Press **Start** or F1 in the macro. You can now close both windows; the game and the macro keep
+4. Press **Start** or F1 in the macro. It joins Bee Swarm Simulator if you have not. You can now close both windows; the game and the macro keep
    running.
 
 While the macro plays:
@@ -44,22 +44,25 @@ While the macro plays:
 
 Always start the macro from Intoxicated. Started from your app menu, it controls your real mouse.
 
-<!-- SERVER-HOPPING: replace this section if hopping and opening the game are supported. -->
-## What does not work
+## Opening the game and changing servers
 
-Intoxicated keeps the macro away from your real desktop. That also stops it from starting Sober, so:
+The macro may open and close the Sober of its own instance, and nothing else on your computer:
 
-- Join the game yourself before you press Start in the macro.
-- Turn off **Vic Hop** and anything else that changes servers.
-- After a kick, press **Play** again.
-<!-- /SERVER-HOPPING -->
+- Press Start with Sober closed or on Roblox's home page, and the macro opens the game itself.
+- To change servers, for example for **Vic Hop**, Sober closes and opens again. That takes longer
+  than changing servers by hand.
+- If you stop Sober in Intoxicated, the macro cannot open it again until you press Start in the macro
+  or Play in Intoxicated.
+
+This is new. Opening, closing and reopening Sober were tested, but complete server hops and rejoining
+after a kick were not yet tested in a real game.
 
 ## Problems
 
 | Problem | What to do |
 |---|---|
 | The macro option is missing | Install the macro, then turn on **Separate desktop** |
-| The macro never finds the game | Join Bee Swarm Simulator first, then press Start |
-| It keeps changing servers and gets nowhere | Turn off **Vic Hop** in the macro of that instance |
+| The macro never finds the game | Join Bee Swarm Simulator yourself, then press Start |
+| It keeps changing servers and gets nowhere | Restarting Sober may be too slow for it. Turn off **Vic Hop** in the macro of that instance |
 | The macro window fills a tile on a tiling desktop | Make it float; its size is fixed |
 | The macro itself makes mistakes | Ask in the macro's own community. Intoxicated only starts it |

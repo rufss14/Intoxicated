@@ -178,6 +178,14 @@ def problems(text):
     return list(dict.fromkeys((title, advice) for needle, title, advice in PROBLEMS if needle in own))
 
 
+def on_home_page(text):
+    """Return whether a log ends on Roblox's home page. False if that is not certain."""
+    pages = re.findall(r'^(?:.*\] (launchUGCGame): '
+                       r'|info: app_interface\$json: \{"place_id":"(\d+)","type":"game_loaded"\})',
+                       text, re.M)
+    return bool(pages) and pages[-1] == ("", "0")
+
+
 # --- links ---
 
 def clean_link(link):

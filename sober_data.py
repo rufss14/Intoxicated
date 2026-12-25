@@ -98,6 +98,24 @@ def write_fps(sober_dir, fps):
     return True
 
 
+_QUALITY = re.compile(r'(<(?:token|int) name="(?:Saved|Graphics)QualityLevel">)(-?\d+)(</)')
+
+
+def read_quality(sober_dir):
+    """Roblox's own graphics quality, 1 to 21 or 0 for automatic. None if not saved yet."""
+    try:
+        found = re.search(r'name="SavedQualityLevel">(-?\d+)<', (sober_dir / FPS_FILE).read_text())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return int(found[1]) if found else None
+
+
+def write_quality(sober_dir, level):
+    if read_quality(sober_dir) is not None:
+        path = sober_dir / FPS_FILE
+        write_atomic(path, _QUALITY.sub(rf"\g<1>{int(level)}\g<3>", path.read_text()))
+
+
 # --- account ---
 
 def account(sober_dir):

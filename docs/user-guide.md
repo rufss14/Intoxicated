@@ -31,8 +31,21 @@ instance runs, the arrow also offers to view its desktop, open the macro or rest
 
 ## Sound
 
-Mute one game from the tray menu, the arrow beside Play or the enlarged preview. It stays muted, also
+Set **Game volume** on the instance page. Mute one game from the tray menu, the arrow beside Play or the enlarged preview. It stays muted, also
 after a restart, until you unmute it. Your other sound is not affected. This needs `pactl`.
+
+**Join with a Link…** can save a link under a name, for example a private server. Saved links then
+appear behind the arrow. A private server link lets anyone join, so they are never put in reports.
+
+## When something goes wrong
+
+**Report Problem…** in the instance page's menu saves a zip file with logs, settings and two
+pictures of the game. Make it while the problem is there. Login details, names and links are taken
+out of the text, but the pictures show whatever is on the game's screen, so look at them before you
+share it. Nothing is sent. If the picture freezes while the macro plays, Intoxicated saves one by
+itself as `last-freeze.zip` in the instance's folder.
+
+`intoxicated check` shows which needed programs are missing.
 
 ## Settings
 
@@ -43,6 +56,9 @@ Click a card to open an instance. Stop it before changing its settings.
   first. You can also change it in Roblox's in-game menu.
 - **Low-resource mode:** switches to performance graphics and restores your earlier
   choice when turned off.
+- **Macro performance mode:** the lowest graphics and 30 FPS, as Revolution Macro looks at the game
+  30 times a second at most by default. The desktop also draws at 30 FPS and previews update less
+  often. Turning it off puts your earlier settings back. Do that if the macro misses things.
 - **CPU limit:** the number of processor threads the instance may use.
 - **Memory limit:** slows the instance down above the limit rather than closing it.
   Below 2 GiB may stutter.
@@ -72,12 +88,20 @@ while you are not looking at it.
   the same desktop and shows its window as a separate window on yours. Close that window
   whenever you like; the macro keeps running, and **View** beside the option shows it again.
   You start the macro itself there. While it plays, your mouse and keyboard do nothing in the
-  game's window, and only left clicks work in the macro's. Press Stop or F3 to take over; F1 to
-  F3 work in both windows. Pausing does not unlock them. Macros can get an account moderated.
+  game's window. The macro's window always works: you have a pointer of your own there, apart from
+  the one that plays. Press Stop or F3 to take over; F1 to F3 work in both windows. Pausing does
+  not unlock the game. Macros can get an account moderated.
   - Press Start in the macro and it opens the game itself if Sober is closed or on Roblox's home
     page. It also closes and reopens this instance's Sober to change servers or rejoin.
   - If you stop Sober in Intoxicated, the macro cannot open it again until you press Start in the
     macro or Play here.
+- **Macro session** shows how long the macro has played, how often it changed servers and its last
+  error. You get a notification when it stops by itself or cannot open the game.
+- **Copy Macro Settings To…**, in the page's menu, copies the macro's settings to another instance,
+  without sign-ins, tokens or webhooks. The old settings stay in a file beside them.
+- **Desktop size** 1280 × 720 is lighter. Whether the macro recognises the game at that size is
+  not tested, so go back to 1920 × 1080 if it misses things.
+- **Show All Desktops**, in the main window's header, appears when two or more desktops are open.
 - Stop the desktop before renaming or deleting the instance, or changing the option.
 - If programs are missing, the option is greyed out and the command to install them is below it.
 

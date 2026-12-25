@@ -22,11 +22,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 TOOLS = {"sway": "sway", "Xwayland": "xorg-xwayland", "openbox": "openbox", "wayvnc": "wayvnc",
-         "x0vncserver": "tigervnc", "xrandr": "xorg-xrandr", "xdotool": "xdotool"}
+         "xrandr": "xorg-xrandr", "xdotool": "xdotool"}
 # Two screens side by side. The small one is as big as Revolution Macro's window, so that window
 # can be shown by itself while the game has the main screen.
-SCREENS = {"main": (1920, 1080), "side": (600, 420)}
-SIZE = "2520x1080"  # both together
+SIDE = 600, 420
+MAIN_SIZES = "1920x1080", "1280x720"
 # Each of these would lead a program back to the user's own desktop.
 HOST_VARS = ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK", "DISPLAY",
              "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XDG_CURRENT_DESKTOP",
@@ -240,6 +240,11 @@ def start(inst):
             _start(inst)
 
 
+def main_size(inst):
+    size = inst.meta["desktop_size"]
+    return tuple(map(int, (size if size in MAIN_SIZES else MAIN_SIZES[0]).split("x")))
+
+
 def _start(inst):
     for tool, package in TOOLS.items():
         if not shutil.which(tool):
@@ -250,15 +255,17 @@ def _start(inst):
     here.mkdir(mode=0o700)
     write_cookie(here / "Xauthority")
     display = free_display()
+    width, height = main_size(inst)
+    rate = 30 if inst.meta["macro_mode"] else 60
     quoted = {k: shlex.quote(str(here / k)) for k in ("Xauthority", "vnc-raw.sock", "vncctl.sock")}
     (here / "sway.conf").write_text(f"""xwayland disable
-output HEADLESS-1 resolution {"%dx%d" % SCREENS["main"]}@60Hz position 0 0
+output HEADLESS-1 resolution {width}x{height}@{rate}Hz position 0 0
 default_border none
 default_floating_border none
 floating_maximum_size -1 x -1
 for_window [app_id=".*"] floating enable, move absolute position 0 0
-exec Xwayland :{display} -auth {quoted['Xauthority']} -geometry {SIZE} -noreset -nolisten tcp
-exec wayvnc --config=/dev/null --disable-resizing --max-fps=60 --name={inst.name} \
+exec Xwayland :{display} -auth {quoted['Xauthority']} -geometry {width + SIDE[0]}x{height} -noreset -nolisten tcp
+exec wayvnc --config=/dev/null --disable-resizing --max-fps={rate} --name={inst.name} \
 --socket={quoted['vncctl.sock']} \
 --unix-socket {quoted['vnc-raw.sock']}
 """)
@@ -278,7 +285,7 @@ exec wayvnc --config=/dev/null --disable-resizing --max-fps=60 --name={inst.name
             time.sleep(0.05)
 
     try:
-        data = {"desktop": desktop, "display": display, "apps": []}
+        data = {"desktop": desktop, "display": display, "apps": [], "size": [width, height]}
         save_state(inst, data)
         wait_for(lambda: accepts(x_files(display)[1]), proc, "desktop.log")
         data["x_inodes"] = [p.lstat().st_ino for p in x_files(display)]
@@ -292,21 +299,13 @@ exec wayvnc --config=/dev/null --disable-resizing --max-fps=60 --name={inst.name
         wait_for(ready.exists, manager, "programs.log")
         # Not a second sway output with its own wayvnc: Xwayland got no more frames from sway
         # while only that part changed, so Revolution Macro's window froze.
-        width, height = SCREENS["side"]
-        side = _execute(inst, ["x0vncserver", "-rfbport=-1",
-                               f"-rfbunixpath={here / 'side-raw.sock'}",
-                               f"-Geometry={width}x{height}+{SCREENS['main'][0]}+0",
-                               f"-desktop={inst.name}-macro", "-SecurityTypes=None",
-                               "-AlwaysShared=1", "-AcceptSetDesktopSize=0", "-SendCutText=0",
-                               "-AcceptCutText=0"], host_environment())
-        wait_for(lambda: accepts(here / "side-raw.sock"), side, "programs.log")
-        _execute(inst, [sys.executable, "-B", __file__, "pointer"], host_environment())
-        gate = _execute(inst, [sys.executable, "-B", __file__, "gate", str(here)],
-                        host_environment())
-        for sock in ("vnc.sock", "side.sock"):
-            wait_for(lambda: accepts(here / sock), gate, "programs.log")
-        _execute(inst, [sys.executable, "-B", __file__, "preview", str(here)],
-                 host_environment())
+        side = helper(inst, Path(__file__).with_name("side_screen.py"), here / "side.sock",
+                      f"{inst.name}-macro", width, 0, *SIDE)
+        gate = helper(inst, __file__, "gate", here)
+        for sock, process in (("side.sock", side), ("vnc.sock", gate)):
+            wait_for(lambda: accepts(here / sock), process, "programs.log")
+        helper(inst, __file__, "pointer", width, height)
+        helper(inst, __file__, "preview", here, width, height)
         save_state(inst, state(inst) | {"ready": True})
     except BaseException:
         end(proc.pid)  # in case saving its PID is what failed
@@ -314,10 +313,17 @@ exec wayvnc --config=/dev/null --disable-resizing --max-fps=60 --name={inst.name
         raise
 
 
+def helper(inst, file, *args):
+    """Run one of our own files on the desktop, and again if it ends, until the desktop does."""
+    return _execute(inst, ["sh", "-c", 'while :; do "$@"; sleep 1; done', "helper",
+                           sys.executable, "-B", str(file), *map(str, args)], host_environment())
+
+
 def divide(inst):
     """Tell X programs about the two screens, so full screen fills only one."""
     x, env = 0, environment(inst, os.environ)
-    for (name, (width, height)), output in zip(SCREENS.items(), ("XWAYLAND0", "none")):
+    for name, (width, height), output in (("main", main_size(inst), "XWAYLAND0"),
+                                          ("side", SIDE, "none")):
         area = f"{width}/{width // 4}x{height}/{height // 4}+{x}+0"
         done = subprocess.run(["xrandr", "--setmonitor", "*main" if name == "main" else name, area,
                                output], env=env, capture_output=True, text=True)
@@ -329,27 +335,26 @@ def divide(inst):
 class PointerKeeper:
     """Decides when to move the pointer from the small screen back to the main one.
 
-    Sober ignored short key presses while the pointer was outside its window. Both screens share
-    one pointer, so a click in Revolution Macro's window left it there and broke the macro. The
-    viewer sends the position with every click, so its window still works after a move back.
+    Sober ignored short key presses while the pointer was outside its window. The user has a
+    pointer of their own there, so this one only gets there if a program moves it.
     """
 
-    def __init__(self, idle=0.25):
-        width, height = SCREENS["main"]
+    def __init__(self, width, height, idle=0.25):
+        self.width = width
         self.idle, self.home, self.last, self.since = idle, (width // 2, height // 2), None, 0
 
     def step(self, position, pressed, now):
         """Return where to put the pointer, or None to leave it alone."""
-        if position[0] < SCREENS["main"][0]:
+        if position[0] < self.width:
             self.home = position
         if pressed or position != self.last:
             self.last, self.since = position, now
-        elif position[0] >= SCREENS["main"][0] and now - self.since >= self.idle:
+        elif position[0] >= self.width and now - self.since >= self.idle:
             return self.home
         return None
 
 
-def keep_pointer():
+def keep_pointer(width, height):
     """Run a PointerKeeper on $DISPLAY until its X server ends, which ends this process too."""
     x11 = ctypes.CDLL("libX11.so.6")
     x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -360,7 +365,7 @@ def keep_pointer():
     root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
     window, buttons = ctypes.c_ulong(), ctypes.c_uint()
     x, y, unused = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
-    keeper = PointerKeeper()
+    keeper = PointerKeeper(width, height)
     while True:
         x11.XQueryPointer(display, root, ctypes.byref(window), ctypes.byref(window),
                           ctypes.byref(x), ctypes.byref(y), ctypes.byref(unused),
@@ -376,13 +381,13 @@ class InputFilter:
     """Reads what a viewer sends, and drops the user's input while the desktop is locked.
 
     feed() takes the viewer's bytes and returns what to pass on. Function keys F1 to F3 always
-    pass, and so do left clicks on the small screen, so Revolution Macro can be stopped. Anything
-    already held when the lock starts can still be released.
+    pass, so Revolution Macro can be stopped. Anything already held when the lock starts can still
+    be released.
     """
     KEYS = range(0xffbe, 0xffc1)  # F1 to F3
 
-    def __init__(self, is_locked, clicks):
-        self.is_locked, self.clicks = is_locked, clicks
+    def __init__(self, is_locked, on_hotkey=lambda: None):
+        self.is_locked, self.on_hotkey = is_locked, on_hotkey
         self.data, self.greeting = b"", [12, 1, 1]  # version, security type, shared flag
         self.keys, self.buttons, self.position = set(), 0, (0, 0)
 
@@ -427,28 +432,27 @@ class InputFilter:
         if kind in (4, 255):
             down, key = (struct.unpack(">xB2xI", message) if kind == 4
                          else struct.unpack(">2xHI4x", message))
-            if down and self.is_locked() and key not in self.KEYS:
-                return b""
+            if down and self.is_locked():
+                if key not in self.KEYS:
+                    return b""
+                self.on_hotkey()
             if not down and key not in self.keys and self.is_locked():
                 return b""
             (self.keys.add if down else self.keys.discard)(key)
         elif kind == 5:
             buttons, position = message[1], struct.unpack_from(">HH", message, 2)
             if self.is_locked():
-                if self.clicks and buttons == 1 and not self.buttons:
-                    pass  # a new left click
-                elif self.buttons and buttons & self.buttons != self.buttons:
+                if self.buttons and buttons & self.buttons != self.buttons:
                     # A release. It happens where the press was, so that nothing is dragged.
                     self.buttons = 0
                     return struct.pack(">BBHH", 5, 0, *self.position)
-                else:
-                    return b""
+                return b""
             self.buttons, self.position = buttons, position
         return message
 
 
 def gate(here):
-    """Pass viewers on to the desktop's VNC servers, through an InputFilter."""
+    """Pass viewers of the main screen on to wayvnc, through an InputFilter."""
     lock = here / "locked"
 
     def copy(source, target, change=bytes):
@@ -463,25 +467,23 @@ def gate(here):
             except OSError:
                 pass  # already closed
 
-    def serve(name, clicks):
-        with socket.socket(socket.AF_UNIX) as server:
-            server.bind(str(here / f"{name}.sock"))
-            server.listen()
-            while True:
-                viewer, _ = server.accept()
-                raw = socket.socket(socket.AF_UNIX)
-                try:
-                    raw.connect(str(here / f"{name}-raw.sock"))
-                except OSError:
-                    viewer.close()
-                    raw.close()
-                    continue
-                keep = InputFilter(lock.exists, clicks).feed
-                threading.Thread(target=copy, args=(raw, viewer), daemon=True).start()
-                threading.Thread(target=copy, args=(viewer, raw, keep), daemon=True).start()
-
-    threading.Thread(target=serve, args=("side", True), daemon=True).start()
-    serve("vnc", False)
+    sock = here / "vnc.sock"
+    sock.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(sock))
+        server.listen()
+        while True:
+            viewer, _ = server.accept()
+            raw = socket.socket(socket.AF_UNIX)
+            try:
+                raw.connect(str(here / "vnc-raw.sock"))
+            except OSError:
+                viewer.close()
+                raw.close()
+                continue
+            keep = InputFilter(lock.exists, (here / "used").touch).feed
+            threading.Thread(target=copy, args=(raw, viewer), daemon=True).start()
+            threading.Thread(target=copy, args=(viewer, raw, keep), daemon=True).start()
 
 
 class XImage(ctypes.Structure):
@@ -506,7 +508,7 @@ class PictureAttributes(ctypes.Structure):
 class Grabber:
     """Takes pictures of the main screen, halved in size by the X server, so on the GPU."""
 
-    def __init__(self):
+    def __init__(self, width, height):
         x11, xr = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXrender.so.1")
         ulong, pointer = ctypes.c_ulong, ctypes.c_void_p
         for func, result in ((x11.XOpenDisplay, pointer), (x11.XDefaultRootWindow, ulong),
@@ -525,7 +527,7 @@ class Grabber:
         kind = pointer(xr.XRenderFindVisualFormat(display, visual))
         attributes = PictureAttributes(subwindow_mode=1)  # include the windows on the screen
         halve = ((ctypes.c_int * 3) * 3)((2 << 16, 0, 0), (0, 2 << 16, 0), (0, 0, 1 << 16))
-        self.sizes, self.pictures = [SCREENS["main"][-2:]], []
+        self.sizes, self.pictures = [(width, height)], []
         self.drawables = [root]
         for level in range(3):
             source = ulong(xr.XRenderCreatePicture(display, self.drawables[level], kind, 1 << 8,
@@ -556,12 +558,12 @@ class Grabber:
             return size + data
 
 
-def serve_preview(here):
+def serve_preview(here, width, height):
     """Answer each byte from a viewer with one picture, halved in size that many times.
 
     A separate process, because Xlib ends the process when its X server goes away.
     """
-    grabber = Grabber()
+    grabber = Grabber(width, height)
 
     def serve(client):
         with client:
@@ -572,6 +574,7 @@ def serve_preview(here):
                 pass  # it stopped waiting
 
     with socket.socket(socket.AF_UNIX) as server:
+        (here / "preview.sock").unlink(missing_ok=True)
         server.bind(str(here / "preview.sock"))
         server.listen()
         while True:
@@ -613,6 +616,14 @@ class Preview:
 def lock_active(inst):
     """Return whether the user's input is blocked, which means Revolution Macro is playing."""
     return (folder(inst) / "locked").exists()
+
+
+def last_used(inst):
+    """Return when the user last clicked or typed in the macro's window, or pressed a hotkey."""
+    try:
+        return (folder(inst) / "used").stat().st_mtime
+    except OSError:
+        return 0
 
 
 def lock_command(inst, logs, begin, finish, cmd):
@@ -662,7 +673,7 @@ def move_to_side(inst, title):
     """
     find = f"xdotool search --onlyvisible --name {shlex.quote(f'^{title}$')}"
     execute(inst, ["sh", "-c", "for i in $(seq 40); do "
-                   f"{find} windowmove %@ {SCREENS['main'][0]} 0; sleep 0.25; done"],
+                   f"{find} windowmove %@ {state(inst).get('size', main_size(inst))[0]} 0; sleep 0.25; done"],
             host_environment())
 
 
@@ -730,7 +741,9 @@ def view(inst, screen="main"):
     # Never Raw: neatvnc 1.0.3 keeps its bandwidth estimate in an int. Uncompressed frames over a
     # local socket pass 2.1 GB/s, which overflows it, and the picture then freezes for good.
     # Without the last two options it shows an error when the desktop is stopped.
-    proc = subprocess.Popen(["vncviewer", "-RemoteResize=0", "-Shared=1", "-SendClipboard=0",
+    # The macro's window sends no pointer shape, so there the user sees their own.
+    shape = ["-AlwaysCursor=1", "-CursorType=System"] if screen == "side" else []
+    proc = subprocess.Popen(["vncviewer", *shape, "-RemoteResize=0", "-Shared=1", "-SendClipboard=0",
                              "-AcceptClipboard=0", "-AutoSelect=0", "-PreferredEncoding=Tight",
                              "-PointerEventInterval=0", "-ReconnectOnError=0",
                              "-AlertOnFatalError=0", str(sock)],
@@ -747,10 +760,10 @@ if __name__ == "__main__":
     # Helpers that run on the desktop itself, and end with it.
     task, *rest = sys.argv[1:]
     if task == "pointer":
-        keep_pointer()
+        keep_pointer(*map(int, rest))
     elif task == "gate":
         gate(Path(rest[0]))
     elif task == "preview":
-        serve_preview(Path(rest[0]))
+        serve_preview(Path(rest[0]), *map(int, rest[1:]))
     elif task == "lock-while":
         sys.exit(lock_while(*rest))

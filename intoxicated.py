@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import desktop
+import macro_data
 import sober_data
 from desktop import Error, start_time
 
@@ -26,7 +27,7 @@ APP_DIR = Path(".var/app") / APP_ID
 SETUP_MARKER = APP_DIR / "data/sober/appData/rbx-storage.db"
 # Copied into new instances to skip a download. Cookies are never copied.
 SEED = ("config/sober/config.json", "data/sober/packages", "data/sober/assets")
-MACRO_ID = "com.revolutionmacro.RevolutionMacro"
+MACRO_ID = macro_data.MACRO_ID
 # These close its ways back to the user's real desktop: /dev/uinput, Hyprland's socket, Wayland
 # and the session bus (portals, commands outside its sandbox). It must never run without them.
 MACRO = ["flatpak", "run", "--nodevice=all", "--device=dri", "--nosocket=wayland", "--socket=x11",
@@ -59,8 +60,13 @@ DEFAULT_META = {
     "low_resource": False, "saved_graphics": "",
     "separate_desktop": False,  # run on a hidden desktop of its own; see desktop.py
     "start_macro": False,  # with separate_desktop: start Revolution Macro there too
+    "desktop_size": "",  # of the separate desktop; "" = the largest
+    "macro_mode": False,  # run at the least that Revolution Macro needs
+    "before_macro_mode": {},  # what to put back when it is turned off
     "preview": True,  # show live pictures of the separate desktop
     "muted": False,
+    "volume": 100,
+    "links": {},  # name -> Roblox link, for games and private servers
     "pending_fps": 0,  # frame-rate cap to apply at the next start; 0 = none
     "playtime": 0, "last_started": 0, "last_ended": 0,
     "session_open": False, "session_boot": "", "stop_requested": False, "unexpected": False,
@@ -241,7 +247,9 @@ def create(name, source=None):
             meta = Instance(source).meta
             inst.update(**{k: meta[k] for k in ("colour", "cpu_limit", "memory_limit",
                                                 "low_resource", "saved_graphics",
-                                                "separate_desktop", "start_macro")})
+                                                "separate_desktop", "start_macro",
+                                                "desktop_size", "macro_mode",
+                                                "before_macro_mode")})
     except BaseException:
         shutil.rmtree(inst.dir)
         raise
@@ -279,11 +287,11 @@ def sound_id(inst):
     return f"{APP_ID}.{desktop.folder(inst).name}"
 
 
-def apply_mutes(instances):
-    """Mute or unmute the sound of these instances to match their settings."""
+def apply_sound(instances):
+    """Mute the sound of these instances and set its volume to match their settings."""
     if not shutil.which("pactl"):
         raise Error("Muting needs pactl. Install libpulse (Arch) or pulseaudio-utils.")
-    wanted = {sound_id(i): i.meta["muted"] for i in instances}
+    wanted = {sound_id(i): i.meta for i in instances}
     found = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True,
                            text=True, timeout=5)
     try:
@@ -291,16 +299,67 @@ def apply_mutes(instances):
     except ValueError:
         raise Error("Could not read the list of sounds from pactl") from None
     for stream in streams:
-        mute = wanted.get(stream.get("properties", {}).get("application.id"))
-        if mute is not None and mute != stream["mute"]:
-            subprocess.run(["pactl", "set-sink-input-mute", str(stream["index"]), str(int(mute))],
+        meta, index = wanted.get(stream.get("properties", {}).get("application.id")), stream["index"]
+        if not meta:
+            continue
+        if meta["muted"] != stream["mute"]:
+            subprocess.run(["pactl", "set-sink-input-mute", str(index), str(int(meta["muted"]))],
                            timeout=5)
+        volume = f"{max(0, min(meta['volume'], 100))}%"
+        if any(v.get("value_percent") != volume for v in stream.get("volume", {}).values()):
+            subprocess.run(["pactl", "set-sink-input-volume", str(index), volume], timeout=5)
 
 
 def set_muted(name, on):
     inst = Instance(name).require()
     inst.update(muted=on)
-    apply_mutes([inst])
+    apply_sound([inst])
+
+
+def save_link(name, title, link):
+    """Remember a link under a title, or forget the title if link is None."""
+    inst = Instance(name).require()
+    links = dict(inst.meta["links"])
+    if link is None:
+        links.pop(title, None)
+    else:
+        links[title] = sober_data.clean_link(link)
+    inst.update(links=links)
+
+
+def make_report(name, folder):
+    import report  # only needed here
+    inst = Instance(name).require()
+    return report.make(inst, Path(folder) / f"intoxicated-report-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+
+
+def copy_macro_settings(name, target):
+    source, target = Instance(name).require(), Instance(target).require()
+    if macro_running(target):  # it would write its own settings back
+        raise Error(f"close Revolution Macro on {target.name} first")
+    if not (source.home / macro_data.SETTINGS).exists():
+        raise Error(f"Revolution Macro has no settings on {source.name} yet")
+    macro_data.copy_settings(source, target)
+
+
+def check():
+    """Return [(name, whether it is there, what it is needed for)]."""
+    def flatpak(app_id):
+        return bool(shutil.which("flatpak")) and subprocess.run(
+            ["flatpak", "info", "--show-ref", app_id], capture_output=True).returncode == 0
+    tools = [*desktop.TOOLS, "vncviewer"]
+    return [("flatpak", bool(shutil.which("flatpak")), "everything"),
+            ("Sober", flatpak(APP_ID), "everything"),
+            ("pasta", bool(shutil.which("pasta")), "everything"),
+            *((tool, bool(shutil.which(tool)), "separate desktops") for tool in tools),
+            ("systemd-run", bool(shutil.which("systemd-run")), "limits and usage figures"),
+            ("pactl", bool(shutil.which("pactl")), "muting and volume"),
+            ("Revolution Macro", macro_installed(), "the macro option")]
+
+
+def show_check():
+    for name, found, purpose in check():
+        print(f"{'ok     ' if found else 'MISSING'}  {name:<17} for {purpose}")
 
 
 @contextmanager
@@ -335,6 +394,8 @@ def start_sober(inst, uri):
     inst.settle()
     if inst.meta["pending_fps"]:
         inst.apply_fps(inst.meta["pending_fps"])
+    if inst.meta["macro_mode"]:  # also when the instance was new, without Roblox's settings
+        sober_data.write_quality(inst.sober, 1)
 
     env, flags = environment(inst), ["--unshare=ipc"]
     # All Sober sound looks the same otherwise, so one instance could not be muted alone.
@@ -443,6 +504,26 @@ def set_low_resource(name, on):
         inst.update(low_resource=False, saved_graphics="")
 
 
+def set_macro_mode(name, on):
+    """Lowest graphics and 30 FPS, for an instance that only a macro looks at."""
+    inst = Instance(name).require_closed()
+    if on == inst.meta["macro_mode"]:
+        return
+    if on:
+        before = {"low": inst.meta["low_resource"], "fps": inst.fps,
+                  "quality": sober_data.read_quality(inst.sober) or 0}
+        set_low_resource(name, True)
+        inst.apply_fps(30)
+        sober_data.write_quality(inst.sober, 1)
+        inst.update(macro_mode=True, before_macro_mode=before)
+    else:
+        before = inst.meta["before_macro_mode"]
+        set_low_resource(name, before.get("low", False))
+        inst.apply_fps(before.get("fps", -1))
+        sober_data.write_quality(inst.sober, before.get("quality", 0))
+        inst.update(macro_mode=False, before_macro_mode={})
+
+
 def clear_cache(name):
     cache = Instance(name).require_stopped().sober / "cache"
     if cache.is_symlink():
@@ -527,9 +608,9 @@ def start_macro(name):
     if not inst.meta["separate_desktop"]:
         raise Error(f"turn on {name}'s separate desktop first")
     # Both use one pointer and keyboard, so the user's input is dropped while the macro plays.
-    logs = inst.home / ".var/app" / MACRO_ID / ".local/state/RevolutionMacro/logs"
     cmd = [*MACRO[:-1], *start_bridge(inst), MACRO[-1]]
-    macro = desktop.lock_command(inst, logs, "INFO: Starting Macro", "INFO: Macro Stopped", cmd)
+    macro = desktop.lock_command(inst, macro_data.log_folder(inst), macro_data.STARTED,
+                                 macro_data.STOPPED, cmd)
     # The macro holds macro.lock for as long as it runs.
     run_on_desktop(name, ["flock", "--nonblock", "--conflict-exit-code", "0",
                           str(desktop.folder(inst) / "macro.lock"), *macro])
@@ -610,6 +691,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="intoxicated", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="show instances")
+    sub.add_parser("check", help="show whether the needed programs are installed")
+    p = sub.add_parser("report", help="save logs and pictures for looking into a problem")
+    p.add_argument("name")
+    p.add_argument("folder", nargs="?", default=".")
     sub.add_parser("start-all", help="start every stopped instance")
     sub.add_parser("stop-all", help="stop every running instance")
     for cmd, text in (("rename", "rename a stopped instance"),
@@ -640,7 +725,9 @@ def main(argv=None):
     args = vars(parser.parse_args(argv))
     cmd = args.pop("cmd")
     try:
-        {"list": show, "create": create, "run": run, "stop": stop, "delete": delete,
+        {"list": show, "check": show_check,
+         "report": lambda name, folder: print(f"Saved {make_report(name, folder)}"),
+         "create": create, "run": run, "stop": stop, "delete": delete,
          "rename": rename, "duplicate": duplicate, "start-all": start_all,
          "stop-all": stop_all, "desktop": desktop_command}[cmd](**args)
     except (Error, sober_data.ConfigError, OSError, subprocess.CalledProcessError) as e:

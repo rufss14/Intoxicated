@@ -39,10 +39,17 @@ Intoxicated contains no part of Revolution Macro. You install it yourself, from 
 While the macro plays:
 
 - Your mouse and keyboard do nothing in the game's window, so you cannot disturb it by accident.
-  In the macro's window only left clicks work.
+  The macro's window always works, with a pointer of its own.
 - **Stop** or F3 gives you control back. Pausing with F2 does not.
 
 Always start the macro from Intoxicated. Started from your app menu, it controls your real mouse.
+
+## Use less power
+
+**Macro performance mode**, under Performance on the instance's page, sets the lowest graphics and
+30 FPS. The macro looks at the game 30 times a second at most by default, so it should not need more.
+How much this saves depends on your computer. If the macro starts to miss things, turn it off, and
+your earlier settings come back.
 
 ## Opening the game and changing servers
 
@@ -54,8 +61,7 @@ The macro may open and close the Sober of its own instance, and nothing else on 
 - If you stop Sober in Intoxicated, the macro cannot open it again until you press Start in the macro
   or Play in Intoxicated.
 
-This is new. Opening, closing and reopening Sober were tested, but complete server hops and rejoining
-after a kick were not yet tested in a real game.
+Opening the game and changing servers work in real use. Rejoining after a kick is not tested yet.
 
 ## Problems
 

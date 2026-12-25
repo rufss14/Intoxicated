@@ -24,7 +24,9 @@
 - Sober's settings, frame-rate limit, low-resource mode, and CPU and memory limits per instance.
 - Choose which instance opens a link from the Roblox website.
 - Status, CPU, memory and session time, and a notification when an instance closes unexpectedly.
-- Mute one game without touching your other sound. This needs `pactl`.
+- Macro performance mode, session summary, and notifications when the macro stops by itself.
+- Problem reports without login details or names.
+- Mute one game or set its volume without touching your other sound. This needs `pactl`.
 - Tray icon, log viewer that hides login details, file repair and a
   [command line](docs/user-guide.md#command-line).
 
@@ -53,6 +55,8 @@ Then, in a copy of this repository:
 ./install.sh          # installs or updates, for this user only
 ./install.sh remove   # uninstalls, and keeps your instances
 ```
+
+On Arch, `packaging/aur/PKGBUILD` builds a package instead, with `makepkg -si` in that folder.
 
 After an update, quit Intoxicated from its menu or the tray and open it again. Closing the window
 only hides it.
@@ -104,8 +108,8 @@ flowchart LR
 - **Hidden desktops.** Sway runs without a screen and hosts one Xwayland display. It keeps drawing
   when nobody looks, and its pointer and keyboard are not yours. The viewer connects through a
   socket on your computer, so no network port is open.
-- **Input lock.** The macro and the viewer share one pointer. While the macro plays, Intoxicated
-  drops your input before it reaches the game.
+- **Two pointers.** The macro has one, and you get another for its window. While the macro plays,
+  Intoxicated drops your input to the game.
 
 It is not a security sandbox. [Architecture](docs/architecture.md) has the details and the reasons.
 

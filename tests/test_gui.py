@@ -476,12 +476,32 @@ class Driver:
         assert big is not page and big.picture.get_paintable()
         yield 500
         self.shot("edit-bigger")
-        core.apply_mutes = mock.Mock()
+        core.apply_sound = mock.Mock()
         window.data["main"].inst.update(muted=False)
         window.set_muted("main", True)
         assert big.mute.get_active() and core.Instance("main").meta["muted"]
         window.nav.pop()
         yield lambda: window.nav.get_visible_page() is page
+        # all desktops at once, and what the macro did
+        logs = core.macro_data.log_folder(core.Instance("main"))
+        logs.mkdir(parents=True)
+        (logs / "2026.log").write_text("INFO: Starting Macro\nINFO: Hopping Server\n"
+                                       "ERROR: Detection Failed: Red Cannon\n")
+        self.open_desktop("alt")
+        assert window.wall_button.get_visible() and "1 server change" in page.session.get_subtitle()
+        window.wall_button.emit("clicked")
+        wall = window.nav.get_visible_page()
+        yield lambda: all(p.get_paintable() for _, p, _ in wall.pictures.values())
+        assert set(wall.pictures) == {"main", "alt"}
+        yield 400
+        self.shot("edit-wall")
+        window.nav.pop()
+        window.ask_stop_desktops(["alt"])
+        self.respond()
+        yield lambda: not window.data["alt"].desktop and not window.busy
+        yield lambda: window.nav.get_visible_page() is page
+        yield 400
+        self.shot("edit-session")
         window.set_prefs(previews=False)
         window.refresh()
         assert not page.preview_row.get_visible()
@@ -514,6 +534,25 @@ class Driver:
         yield 400
         self.shot("edit-menu")
         page.button.button.popdown()
+        # performance mode changes the other settings, so the page opens again
+        page.macro_mode.set_active(True)
+        yield lambda: core.Instance("main").meta["macro_mode"] and not window.busy
+        page = window.nav.get_visible_page()
+        assert core.Instance("main").fps == 30 and not page.fps_row.get_sensitive()
+        yield 300
+        self.shot("edit-macro-mode")
+        page.macro_mode.set_active(False)
+        yield lambda: not core.Instance("main").meta["macro_mode"] and not window.busy
+        page = window.nav.get_visible_page()
+        assert core.Instance("main").fps == 240
+        core.save_link("main", "Hive server", "roblox://placeId=1")
+        window.refresh()
+        assert page.button.links_menu.get_n_items() == 1
+        window.ask_link("main")
+        yield 300
+        self.shot("edit-link")
+        self.dialog.force_close()
+        yield lambda: not self.dialog
         page.ask_apply_all()
         self.respond()
         assert self.data.read_config(core.Instance("alt").config)["use_opengl"] is True

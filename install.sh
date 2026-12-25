@@ -9,7 +9,7 @@ lib=$HOME/.local/lib/intoxicated
 bin=$HOME/.local/bin
 icons=$share/icons/hicolor
 desktop=$share/applications/$id.desktop
-files="intoxicated.py intoxicated_gui.py desktop.py macro_bridge.py sober_data.py tray.py"
+files="intoxicated.py intoxicated_gui.py desktop.py side_screen.py macro_bridge.py macro_data.py report.py sober_data.py tray.py"
 
 if [ "${1:-}" = remove ]; then
     # Give Roblox links back to the previous program before our menu entry disappears.

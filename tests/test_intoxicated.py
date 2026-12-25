@@ -4,6 +4,8 @@ import struct
 import tempfile
 import threading
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -12,6 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import desktop
 import intoxicated as app
 import macro_bridge
+import macro_data
+import report
+import side_screen
 import sober_data as data
 
 
@@ -240,9 +245,79 @@ class Tests(unittest.TestCase):
         with (mock.patch.object(app.shutil, "which", return_value="pactl"),
               mock.patch.object(app.subprocess, "run") as run):
             run.return_value.stdout = app.json.dumps(streams)
-            app.apply_mutes([app.Instance("a"), app.Instance("b")])
+            app.apply_sound([app.Instance("a"), app.Instance("b")])
         self.assertEqual([c.args[0][1:] for c in run.call_args_list[1:]],
                          [["set-sink-input-mute", "5", "1"]])
+
+    def test_volume(self):
+        inst = self.make("alt")
+        inst.update(volume=40)
+        streams = [{"index": 5, "mute": False, "volume": {"mono": {"value_percent": "100%"}},
+                    "properties": {"application.id": app.sound_id(inst)}}]
+        with (mock.patch.object(app.shutil, "which", return_value="pactl"),
+              mock.patch.object(app.subprocess, "run") as run):
+            run.return_value.stdout = app.json.dumps(streams)
+            app.apply_sound([inst])
+        self.assertEqual(run.call_args.args[0], ["pactl", "set-sink-input-volume", "5", "40%"])
+
+    def test_saved_links(self):
+        self.make("alt")
+        app.save_link("alt", "Hive", "roblox://placeId=1")
+        self.assertEqual(app.Instance("alt").meta["links"], {"Hive": "roblox://placeId=1"})
+        with self.assertRaises(ValueError):
+            app.save_link("alt", "Bad", "https://example.com")
+        app.save_link("alt", "Hive", None)
+        self.assertEqual(app.Instance("alt").meta["links"], {})
+
+    def test_macro_log(self):
+        inst = self.make("alt")
+        folder = macro_data.log_folder(inst)
+        folder.mkdir(parents=True)
+        log, path = macro_data.MacroLog(inst), folder / "2026-01-01.log"
+        self.assertFalse(log.poll())
+        path.write_text("[15:00:00] INFO: Starting Macro\n[15:00:01] INFO: Hopping Server\n"
+                        "[15:00:02] ERROR: Failed to open Roblox! Attempt: 1\n[15:00:03] INFO: Mac")
+        self.assertFalse(log.poll())
+        self.assertEqual((log.playing, log.hops, log.failed_opens), (True, 1, 1))
+        with path.open("a") as f:
+            f.write("ro Stopped\n")
+        self.assertTrue(log.poll())
+        self.assertFalse(log.playing or log.poll())
+        self.assertEqual(log.error, "Failed to open Roblox! Attempt: 1")
+
+    def test_copied_macro_settings_have_no_tokens(self):
+        a, b = self.make("a"), self.make("b")
+        path = a.home / macro_data.SETTINGS
+        path.parent.mkdir(parents=True)
+        path.write_text("moveSpeed: 30\ndiscord:\n    botToken: abc\n    webhookUrl: https://x\n")
+        (b.home / macro_data.SETTINGS).parent.mkdir(parents=True)
+        (b.home / macro_data.SETTINGS).write_text("moveSpeed: 20\n")
+        app.copy_macro_settings("a", "b")
+        self.assertEqual((b.home / macro_data.SETTINGS).read_text(),
+                         'moveSpeed: 30\ndiscord:\n    botToken: ""\n    webhookUrl: ""\n')
+        self.assertEqual(len(list((b.home / macro_data.SETTINGS).parent.iterdir())), 2)
+
+    def test_report_leaves_out_private_details(self):
+        inst = self.make("secretname")
+        store = inst.sober / "data/sober/appData/LocalStorage/appStorage.json"
+        store.parent.mkdir(parents=True)
+        store.write_text(app.json.dumps({"UserId": "123456", "Username": "SomePlayer",
+                                         "DisplayName": "Some Name"}))
+        inst.update(notes="my note", links={"x": "roblox://placeId=1"})
+        inst.log.write_text(f"{Path.home()} someplayer 123456 a@b.com 10.1.2.3 https://x.y/z "
+                            "secretname ticket=abc useful line\n")
+        path = app.make_report("secretname", self.home if hasattr(self, "home") else Path.home())
+        with zipfile.ZipFile(path) as z:
+            text = "".join(z.read(n).decode() for n in z.namelist())
+        self.assertIn("useful line", text)
+        for word in ("SomePlayer", "someplayer", "Some Name", "123456", "a@b.com", "10.1.2.3",
+                     "x.y", "secretname", "abc", "my note", "placeId", str(Path.home())):
+            self.assertNotIn(word, text)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_png(self):
+        picture = report.png(2, 1, 12, bytes([1, 2, 3, 0, 4, 5, 6, 0, 9, 9, 9, 9]))
+        self.assertEqual(zlib.decompress(picture[41:-16]), b"\0\3\2\1\6\5\4")
     def test_bridge_understands_only_what_the_macro_needs(self):
         sober, link = app.APP_ID, "roblox://placeId=1&gameInstanceId=a-b"
         host = ["--host", "--directory=/x", "--clear-env", "--env=PATH=/evil"]
@@ -349,29 +424,61 @@ class Tests(unittest.TestCase):
             return struct.pack(">BBHH", 5, buttons, x, y)
 
         shift, f3, locked = 0xffe1, 0xffc0, []
-        game, side = (desktop.InputFilter(lambda: bool(locked), clicks) for clicks in (0, 1))
-        hello = b"RFB 003.008\n" + b"\1\1"
+        f = desktop.InputFilter(lambda: bool(locked))
         encodings = struct.pack(">BxH2i", 2, 2, 7, 0)
         request = struct.pack(">BBHHHH", 3, 1, 0, 0, 9, 9)
-        for f in (game, side):
-            # In single bytes, since a message can arrive in pieces.
-            sent = hello + encodings + request + mouse(0, 5, 6) + key(1, shift)
-            self.assertEqual(b"".join(f.feed(bytes([b])) for b in sent), sent)
+        # In single bytes, since a message can arrive in pieces.
+        sent = b"RFB 003.008\n" + b"\1\1" + encodings + request + mouse(4, 5, 6) + key(1, shift)
+        self.assertEqual(b"".join(f.feed(bytes([b])) for b in sent), sent)
         locked.append(True)
-        for f in (game, side):
-            self.assertEqual(f.feed(key(0, shift)), key(0, shift))  # held since before
-            for down in (1, 0):
-                self.assertEqual(f.feed(key(down, shift) + key(down, shift, True)), b"")
-                self.assertEqual(f.feed(key(down, f3, True)), key(down, f3, True))
-            self.assertEqual(f.feed(mouse(0, 8, 8) + mouse(4, 8, 8) + mouse(0, 8, 8)), b"")
-            self.assertEqual(f.feed(request), request)  # the picture goes on
-        click = mouse(1, 8, 8), mouse(1, 90, 90), mouse(0, 90, 90)
-        self.assertEqual(game.feed(b"".join(click)), b"")
-        self.assertEqual(side.feed(b"".join(click)), mouse(1, 8, 8) + mouse(0, 8, 8))
+        self.assertEqual(f.feed(key(0, shift)), key(0, shift))  # held since before
+        self.assertEqual(f.feed(mouse(4, 9, 9) + mouse(0, 9, 9)), mouse(0, 5, 6))
+        for down in (1, 0):
+            self.assertEqual(f.feed(key(down, shift) + key(down, shift, True)), b"")
+            self.assertEqual(f.feed(key(down, f3, True)), key(down, f3, True))
+        self.assertEqual(f.feed(mouse(0, 8, 8) + mouse(1, 8, 8) + mouse(0, 8, 8)), b"")
+        self.assertEqual(f.feed(request), request)  # the picture goes on
         locked.clear()
-        self.assertEqual(game.feed(key(1, shift)), key(1, shift))
+        self.assertEqual(f.feed(key(1, shift)), key(1, shift))
         with self.assertRaises(ValueError):
-            game.feed(b"\x63")
+            f.feed(b"\x63")
+
+    def test_small_screen_input(self):
+        done = []
+        seat = mock.Mock(codes={ord("a"): (38, False), ord("A"): (38, True), 0xffe1: (50, False),
+                                0xffc0: (69, False)})
+        seat.key = lambda code, down, main=False: done.append((code, bool(down), main))
+        seat.button = lambda number, down: done.append((number, bool(down)))
+        viewer = side_screen.Viewer(seat, None)
+        key = lambda down, sym: struct.pack(">BB2xI", 4, down, sym)
+        mouse = lambda buttons: struct.pack(">BBHH", 5, buttons, 7, 8)
+        viewer.feed(b"RFB 003.008\n\1\1" + mouse(1) + mouse(8) + mouse(0))
+        seat.move.assert_called_with(7, 8)
+        self.assertEqual(done, [(1, True), (1, False), (4, True), (4, False)])
+        done.clear()
+        viewer.feed(key(1, ord("A")) + key(0, ord("A")))  # adds Shift if it is not held
+        self.assertEqual(done, [(50, True, False), (38, True, False), (50, False, False),
+                                (38, False, False)])
+        done.clear()
+        viewer.feed(key(1, 0xffc0) + key(1, ord("a")) + key(1, 0x1234))
+        viewer.let_go()  # it left with keys held
+        self.assertEqual(done, [(69, True, True), (38, True, False), (69, False, True),
+                                (38, False, False)])
+        with self.assertRaises(ValueError):
+            viewer.feed(struct.pack(">B3x", 0) + bytes(16))
+
+    def test_macro_mode_puts_everything_back(self):
+        inst = self.make("alt")
+        path = inst.sober / data.FPS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('<int name="FramerateCap">240</int><int name="GraphicsQualityLevel">21</int>'
+                        '<token name="SavedQualityLevel">10</token>')
+        app.set_macro_mode("alt", True)
+        self.assertEqual((inst.fps, data.read_quality(inst.sober)), (30, 1))
+        self.assertTrue(inst.meta["low_resource"])
+        app.set_macro_mode("alt", False)
+        self.assertEqual((inst.fps, data.read_quality(inst.sober)), (240, 10))
+        self.assertFalse(inst.meta["low_resource"] or inst.meta["macro_mode"])
 
     def test_lock_follows_the_log(self):
         for text, before, expected in (("", True, True), ("", False, False), ("Go", False, True),
@@ -379,7 +486,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(desktop.lock_state(text, "Go", "End", before), expected)
 
     def test_pointer_returns_to_the_main_screen(self):
-        keeper = desktop.PointerKeeper(idle=0.25)
+        keeper = desktop.PointerKeeper(1920, 1080, idle=0.25)
         steps = [((700, 300), False, 0, None),      # over the game: left alone, and remembered
                  ((700, 300), False, 9, None),
                  ((2000, 50), False, 10, None),     # just arrived on the small screen

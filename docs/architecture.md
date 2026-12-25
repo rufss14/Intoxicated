@@ -51,7 +51,7 @@ systemd-run --user --scope     usage figures and limits (skipped without systemd
 unshare --pid                  killing its child ends everything below
   sway, headless backend       draws without a screen, and reads no input devices
     Xwayland :20 or higher     one X server on the GPU, divided into two screens
-    wayvnc, x0vncserver        viewer access through unix sockets, with no network port
+    wayvnc, side_screen.py     viewer access through unix sockets, with no network port
 unshare ... openbox            with our own config; also one for each "desktop exec" program
 ```
 
@@ -63,11 +63,18 @@ unshare ... openbox            with our own config; also one for each "desktop e
   so `end()` kills the namespace's init.
 - **Two screens:** one Xwayland window, wider than sway's only output. `divide()` tells X programs
   about two monitors, so full screen fills only the main one, which wayvnc serves. The small one
-  holds Revolution Macro's window, and `x0vncserver` serves it straight from the X server. As a
-  second sway output it froze whenever nothing else on the desktop changed. Both share one
-  pointer. Sober ignored short key presses while it was outside the game, so `keep_pointer()`
-  moves it back to the main screen after 0.25 seconds without movement or a held button.
-- **Input lock:** viewers connect through `gate()`, which drops their input while the file
+  holds Revolution Macro's window, and `side_screen.py` serves it straight from the X server. As a
+  second sway output it froze whenever nothing else on the desktop changed.
+- **Two pointers:** X11 allows several. The macro moves the main one, and the user gets another with
+  its own keyboard on the small screen, so neither disturbs the other. F1 to F3 still go to the main
+  keyboard, where the macro looks for its hotkeys. `XIWarpPointer` moves the second pointer because
+  XTest would also send raw motion, which can turn a game's camera. Sober ignored short key presses
+  while the main pointer was outside the game, so `keep_pointer()` moves it back if a program takes
+  it away.
+- **Why not x0vncserver:** it knows only the main pointer, and it crashed after some minutes with
+  `xcb_xlib_threads_sequence_lost`, so the macro's window vanished. `helper()` also starts our own
+  programs again if they end.
+- **Input lock:** viewers of the game connect through `gate()`, which drops their input while the file
   `locked` exists. Revolution Macro shares its pointer and keyboard with the user, so a stray
   Shift turned on shift lock. `lock_while()` runs the macro and reads its log for the lines it
   writes when it starts and stops playing. If those lines change, nothing gets locked.
@@ -155,6 +162,11 @@ in `pending_fps` and is written at a later start.
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
 | `tests/screenshots.py` | Takes the pictures in `docs/images` |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |
+| `side_screen.py` | Shows the macro's window to viewers, with a pointer and keyboard of its own |
+| `macro_bridge.py` | Lets the macro open and close its own instance's Sober |
+| `macro_data.py` | Reads the macro's log and copies its settings |
+| `report.py` | Problem reports without private details |
+| `packaging/aur/PKGBUILD` | Arch package, built from GitHub |
 | `install.sh` | Per-user install and uninstall |
 
 The core and data files do not import GTK.

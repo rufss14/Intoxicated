@@ -1,0 +1,167 @@
+# User guide
+
+## First steps
+
+1. Start Sober once by itself, so it downloads Roblox. New instances copy those files.
+2. In Intoxicated, choose **New Instance** and name it after the account.
+3. Press **Play**, finish Sober's setup and log in. The login stays in that instance.
+4. Repeat for each account, then use **Start All**.
+
+Each new instance starts with a copy of Sober's Roblox files, about 360 MB when this
+was written, and grows as you play.
+
+## Status
+
+| Status | Meaning |
+|---|---|
+| Ready | Set up and not running |
+| Running | Running now |
+| Macro playing | Revolution Macro is playing, so your input to the game is blocked |
+| Picture frozen | The macro is playing, but the picture has not changed for a minute |
+| Needs setup | Never got past Sober's first-run setup |
+| Closed unexpectedly | Ended without a normal exit. Open the instance to see why, with **View Log** |
+
+Hold the pointer over a card to see its full names and notes.
+
+## Ways to play
+
+**Play** starts an instance the way you chose last. The arrow beside it has the other ways: in a
+normal window, on a separate desktop, with Revolution Macro, or joining a Roblox link. While the
+instance runs, the arrow also offers to view its desktop, open the macro or restart Sober.
+
+## Sound
+
+Mute one game from the tray menu, the arrow beside Play or the enlarged preview. It stays muted, also
+after a restart, until you unmute it. Your other sound is not affected. This needs `pactl`.
+
+## Settings
+
+Click a card to open an instance. Stop it before changing its settings.
+
+- **Frame rate limit:** Roblox's own *Maximum Frame Rate*. New instances inherit it, but
+  only from their second start, because Roblox creates its settings file during the
+  first. You can also change it in Roblox's in-game menu.
+- **Low-resource mode:** switches to performance graphics and restores your earlier
+  choice when turned off.
+- **CPU limit:** the number of processor threads the instance may use.
+- **Memory limit:** slows the instance down above the limit rather than closing it.
+  Below 2 GiB may stutter.
+- **Apply to All:** copies the Sober settings and frame rate limit to every other stopped
+  instance. Resource limits are not copied.
+
+Limits apply at the next start. Sober's keyring option (`use_libsecret`) is turned off
+in new instances, because a shared keyring could mix up logins.
+
+## Separate desktops
+
+Turn on **Separate desktop** to run an instance on a hidden 1920x1080 desktop. It has its own
+pointer and keyboard, so nothing on it takes focus from your windows. It keeps running
+while you are not looking at it.
+
+- **View** on the instance page shows it in a window. So do the screen button on the card and
+  the tray menu, while the desktop is open. Closing that window stops nothing.
+- A **live picture** of the desktop replaces the avatar on the card and appears on the instance
+  page. Click it to see it as large as the app's window. **Save Screenshot** is in the page's menu.
+- **Hide Preview**, the button on the picture, turns the pictures off for that instance and saves the
+  work of making them. **Live previews** in Preferences does so for all of them. An instance without
+  pictures cannot show "Picture frozen".
+- **Stop** beside View closes everything on the desktop, including Sober. The main Stop button
+  only stops Sober, and the desktop keeps using memory. A bar at the top of the window then
+  offers to stop it.
+- **Also start Revolution Macro** appears if that program is installed. Play then opens it on
+  the same desktop and shows its window as a separate window on yours. Close that window
+  whenever you like; the macro keeps running, and **View** beside the option shows it again.
+  You start the macro itself there. While it plays, your mouse and keyboard do nothing in the
+  game's window, and only left clicks work in the macro's. Press Stop or F3 to take over; F1 to
+  F3 work in both windows. Pausing does not unlock them. The macro cannot restart Sober after a kick;
+  press Play again. Macros can get an account moderated.
+- Stop the desktop before renaming or deleting the instance, or changing the option.
+- If programs are missing, the option is greyed out and the command to install them is below it.
+
+It keeps programs from opening on your desktop by accident. It is not a security sandbox:
+they can still use your files and devices as far as their own permissions allow.
+
+`intoxicated desktop exec alt1 -- command` runs another program there. The program gets the
+instance's folder as its home folder, so it has separate settings and can read that login.
+Give it a command that stays in the foreground: when the command exits, everything it
+started closes too.
+
+## Groups
+
+Press the tick button in the header, select instances, then **Save as Group**. Choosing
+a group makes Start All and Stop All act on that group only. Remove groups in Preferences.
+
+## Website links
+
+Turn on **Open Roblox links** in Preferences to choose an instance when you press Play on
+the Roblox website. This needs Intoxicated to be installed. Your previous link handler
+comes back when you turn it off or uninstall.
+
+Website links contain a login ticket for your browser's account. Intoxicated removes it,
+so the instance uses its own login. A running instance has to restart to join.
+
+## Keyboard
+
+| Keys | Action |
+|---|---|
+| Ctrl+N | New instance |
+| Ctrl+F | Search, once you have six instances |
+| Escape | Clear the search, or leave selection |
+| Ctrl+, | Preferences |
+| Ctrl+Q | Quit |
+
+## Tray
+
+Closing the window keeps Intoxicated in the tray if your desktop has one. Sober
+instances keep running even after you quit Intoxicated.
+
+## Command line
+
+`./install.sh` adds the `intoxicated` command to `~/.local/bin`. Without installing, use
+`./intoxicated.py` instead.
+
+```bash
+intoxicated list
+intoxicated create alt1               # copies settings and Roblox files, never a login
+intoxicated run alt1                  # add a quoted Roblox link to join a game
+intoxicated stop alt1
+intoxicated start-all
+intoxicated stop-all
+intoxicated rename alt1 trading       # stopped instances only
+intoxicated duplicate trading alt2    # without the login
+intoxicated desktop on alt1           # or off; stopped instances only
+intoxicated desktop view alt1         # also: start, stop
+intoxicated desktop exec alt1 -- xterm
+intoxicated delete alt2 --yes         # permanent, including the login
+```
+
+Names use letters, digits, `-` and `_`, up to 32 characters, and start with a letter or
+digit.
+
+## Files and privacy
+
+Instances are in `~/.local/share/intoxicated/<name>`. That folder contains the account's
+login, so treat it like a password.
+
+Intoxicated reads the username, display name and user ID that Roblox stores, never the
+login cookies. With **Avatar pictures** on, it sends each user ID to Roblox's thumbnail
+service from your normal connection. It makes no other network requests.
+
+The log viewer hides login details, but it works by pattern, so check a log before you
+share it. The file on disk, `output.log`, is not filtered.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| "There's a frozen instance of this app" | Start every instance from Intoxicated. If it still appears, Sober's check may have changed; see [Architecture](architecture.md#the-single-instance-check) |
+| "pasta is not installed" | Install the `passt` package |
+| Sober did not start | Read the message, then the instance's log |
+| Missing textures or slow loading | **Clear cache** on the instance page |
+| Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
+| Stuck at 60 FPS | Raise the frame rate limit, then check the CPU limit and your monitor's refresh rate |
+| Settings are greyed out | Stop the instance first, and its separate desktop if it has one |
+| The app looks unchanged after an update | Quit it from its menu or the tray, then reopen it |
+
+Do not use `flatpak kill` on these instances. Flatpak records the wrong process number
+for them. Use Stop.

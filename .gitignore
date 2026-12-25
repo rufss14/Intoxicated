@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.idea/
+.vscode/
+*.log
+
+# Working notes for AI tools
+CLAUDE.md
+.claude/
+
+# Never commit an instance or a third-party program
+/instances/
+cookies
+appStorage.json
+*.flatpak

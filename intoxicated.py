@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""Intoxicated: run several isolated Sober instances side by side.
+
+Each instance gets its own HOME and its own private network. Sober is never modified.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import desktop
+import sober_data
+from desktop import Error, start_time
+
+APP_ID = "org.vinegarhq.Sober"
+APP_DIR = Path(".var/app") / APP_ID
+# Roblox creates this file once Sober gets past first-run setup.
+SETUP_MARKER = APP_DIR / "data/sober/appData/rbx-storage.db"
+# Copied into new instances to skip a download. Cookies are never copied.
+SEED = ("config/sober/config.json", "data/sober/packages", "data/sober/assets")
+MACRO_ID = "com.revolutionmacro.RevolutionMacro"
+# These close its ways back to the user's real desktop: /dev/uinput, Hyprland's socket, Wayland
+# and the session bus (portals, commands outside its sandbox). It must never run without them.
+MACRO = ["flatpak", "run", "--nodevice=all", "--device=dri", "--nosocket=wayland", "--socket=x11",
+         "--nofilesystem=xdg-run/hypr", "--no-session-bus",
+         # Not part of the fence: without it, the macro does not find its own ONNX Runtime, and
+         # its text reading and buff detection stay off.
+         "--env=LD_LIBRARY_PATH=/app/lib", MACRO_ID]
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+
+
+def data_home():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+
+
+def root():
+    return Path(os.environ.get("INTOXICATED_DIR") or data_home() / "intoxicated")
+
+
+DEFAULT_SETTINGS = {
+    "groups": {},  # group name -> list of instance names
+    "launch_delay": 5, "notifications": True, "tray": True, "avatars": True,
+    "previews": True,
+    "previous_handlers": {},  # set while Intoxicated handles Roblox links
+    "welcomed": False,
+}
+DEFAULT_META = {
+    "colour": "", "notes": "", "cpu_limit": 0, "memory_limit": 0,  # cores, GiB; 0 = no limit
+    "low_resource": False, "saved_graphics": "",
+    "separate_desktop": False,  # run on a hidden desktop of its own; see desktop.py
+    "start_macro": False,  # with separate_desktop: start Revolution Macro there too
+    "preview": True,  # show live pictures of the separate desktop
+    "muted": False,
+    "pending_fps": 0,  # frame-rate cap to apply at the next start; 0 = none
+    "playtime": 0, "last_started": 0, "last_ended": 0,
+    "session_open": False, "session_boot": "", "stop_requested": False, "unexpected": False,
+}
+
+
+def load_json(path, defaults):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    return {k: data[k] if isinstance(data, dict) and type(data.get(k)) is type(v) else v
+            for k, v in json.loads(json.dumps(defaults)).items()}
+
+
+def settings():
+    return load_json(root() / "settings.json", DEFAULT_SETTINGS)
+
+
+def update_settings(**changes):
+    sober_data.write_atomic(root() / "settings.json",
+                            json.dumps(settings() | changes, indent=2) + "\n")
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+class Instance:
+    def __init__(self, name):
+        if not NAME_RE.fullmatch(name):
+            raise Error(f"invalid name {name!r}: use 1-32 letters, digits, '-' or '_', "
+                        "starting with a letter or digit")
+        self.name = name
+        self.dir = root() / name
+        self.home = self.dir / "home"
+        self.sober = self.home / APP_DIR
+        self.config = self.sober / "config/sober/config.json"
+        self.log = self.dir / "output.log"
+        self.pid_file = self.dir / "pid"
+        self.meta_file = self.dir / "instance.json"
+
+    def require(self):
+        if self.dir.is_symlink() or not self.home.is_dir():
+            raise Error(f"no instance named {self.name!r}")
+        return self
+
+    def require_stopped(self):
+        self.require()
+        if self.pid:
+            raise Error(f"{self.name} is running; stop it first")
+        return self
+
+    def require_closed(self):
+        """Stopped, and with no desktop whose programs still use this folder."""
+        self.require_stopped()
+        if desktop.running(self):
+            raise Error(f"{self.name}'s desktop is running; stop it first")
+        if desktop.state(self):
+            desktop.stop(self)  # it crashed, so its programs may still be here
+        return self
+
+    @property
+    def meta(self):
+        return load_json(self.meta_file, DEFAULT_META)
+
+    def update(self, **changes):
+        sober_data.write_atomic(self.meta_file, json.dumps(self.meta | changes, indent=2) + "\n")
+
+    @property
+    def fps(self):
+        """The chosen frame-rate cap; -1 is Roblox's default."""
+        return self.meta["pending_fps"] or sober_data.read_fps(self.sober) or -1
+
+    def apply_fps(self, fps):
+        """Set the cap now, or at a later start if Roblox has no settings file yet."""
+        self.require_stopped()
+        self.update(pending_fps=0 if sober_data.write_fps(self.sober, fps) else fps)
+
+    def settle(self, ended=None):
+        """Record the end of a finished session. Returns "clean", "unexpected" or None.
+
+        Without a known end time, the last log entry is the best estimate.
+        """
+        meta = self.meta
+        if not meta["session_open"] or self.pid:
+            return None
+        if ended is None:
+            try:
+                ended = self.log.stat().st_mtime
+            except OSError:
+                ended = 0
+        ended = max(ended, meta["last_started"])
+        clean = (meta["stop_requested"]
+                 or meta["session_boot"] != boot_id()  # the computer was shut down
+                 or not self.ready  # closing the setup window leaves no marker
+                 or "clean_exit_success" in sober_data.tail(self.log, 65536))
+        self.update(session_open=False, unexpected=not clean, last_ended=int(ended),
+                    playtime=meta["playtime"] + int(ended - meta["last_started"]))
+        return "clean" if clean else "unexpected"
+
+    @property
+    def ready(self):
+        return (self.home / SETUP_MARKER).exists()
+
+    @property
+    def pid(self):
+        """Host PID of this instance's pasta process, or None if not running."""
+        try:
+            pid, started = self.pid_file.read_text().split()
+        except (FileNotFoundError, ValueError):
+            return None
+        return int(pid) if start_time(pid) == started else None
+
+
+def instances():
+    if not root().is_dir():
+        return []
+    return [Instance(p.name) for p in sorted(root().iterdir())
+            if NAME_RE.fullmatch(p.name) and not p.is_symlink() and (p / "home").is_dir()]
+
+
+def network_prefix():
+    """Command prefix giving a process its own loopback plus normal internet access.
+
+    Sober instances sharing a loopback interface detect each other. pasta needs no
+    root; the forwarding options keep host and instance ports apart.
+    """
+    if not shutil.which("pasta"):
+        raise Error("pasta is not installed (package: passt)")
+    return ["pasta", "--config-net", "--quiet", "--no-map-gw",
+            "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--",
+            # pasta maps us to root; map back, or D-Bus and Flatpak reject the user.
+            "unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}"]
+
+
+def scope_prefix(inst):
+    """Run in a named systemd scope, for usage figures and optional limits."""
+    if not shutil.which("systemd-run") or not Path("/run/systemd/system").is_dir():
+        return []
+    cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+           f"--unit=intoxicated-{inst.name}-{time.time_ns()}"]
+    meta = inst.meta
+    if meta["cpu_limit"] > 0:
+        cmd += ["-p", f"CPUQuota={meta['cpu_limit'] * 100}%"]
+    if meta["memory_limit"] > 0:
+        # MemoryHigh slows the game down at the limit; MemoryMax would kill it.
+        cmd += ["-p", f"MemoryHigh={meta['memory_limit']}G"]
+    return cmd + ["--"]
+
+
+def copy_tree(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cp", "-r", "--reflink=auto", "--", src, dst], check=True)
+
+
+def create(name, source=None):
+    """Make an instance, copying settings and Roblox files from Sober or another instance."""
+    inst = Instance(name)
+    if inst.dir.exists() or inst.dir.is_symlink():
+        raise Error(f"instance {name!r} already exists")
+    origin = Instance(source).require().sober if source else Path.home() / APP_DIR
+    inst.home.mkdir(parents=True, mode=0o700)
+    try:
+        for rel in SEED:
+            if (origin / rel).exists():
+                copy_tree(origin / rel, inst.sober / rel)
+        if inst.config.exists():
+            try:
+                # The system keyring is shared, so using it could mix up logins.
+                sober_data.write_config(inst.config, {"use_libsecret": False})
+            except sober_data.ConfigError:
+                inst.config.unlink()  # damaged original: let Sober write a new one
+        fps = Instance(source).fps if source else sober_data.read_fps(origin)
+        if fps:
+            inst.update(pending_fps=fps)  # Roblox's settings file does not exist yet
+        if source:
+            meta = Instance(source).meta
+            inst.update(**{k: meta[k] for k in ("colour", "cpu_limit", "memory_limit",
+                                                "low_resource", "saved_graphics",
+                                                "separate_desktop", "start_macro")})
+    except BaseException:
+        shutil.rmtree(inst.dir)
+        raise
+    print(f"Created {name}. Start it with: intoxicated run {name}")
+
+
+def duplicate(name, new_name):
+    create(new_name, source=name)
+
+
+def rename(name, new_name):
+    inst, new = Instance(name).require_closed(), Instance(new_name)
+    if new.dir.exists() or new.dir.is_symlink():
+        raise Error(f"instance {new_name!r} already exists")
+    inst.settle()
+    os.rename(inst.dir, new.dir)
+    update_settings(groups={g: [new_name if n == name else n for n in names]
+                            for g, names in settings()["groups"].items()})
+    print(f"Renamed {name} to {new_name}")
+
+
+def environment(inst):
+    """Environment for programs that use the instance's folder as their HOME."""
+    env = os.environ.copy()
+    # Changing HOME would otherwise hide per-user Flatpak installs, overrides and X11 auth.
+    env.setdefault("FLATPAK_USER_DIR", str(data_home() / "flatpak"))
+    env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+    env["HOME"] = str(inst.home)
+    for var in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        env.pop(var, None)
+    return env
+
+
+def sound_id(inst):
+    return f"{APP_ID}.{desktop.folder(inst).name}"
+
+
+def apply_mutes(instances):
+    """Mute or unmute the sound of these instances to match their settings."""
+    if not shutil.which("pactl"):
+        raise Error("Muting needs pactl. Install libpulse (Arch) or pulseaudio-utils.")
+    wanted = {sound_id(i): i.meta["muted"] for i in instances}
+    found = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True,
+                           text=True, timeout=5)
+    try:
+        streams = json.loads(found.stdout)
+    except ValueError:
+        raise Error("Could not read the list of sounds from pactl") from None
+    for stream in streams:
+        mute = wanted.get(stream.get("properties", {}).get("application.id"))
+        if mute is not None and mute != stream["mute"]:
+            subprocess.run(["pactl", "set-sink-input-mute", str(stream["index"]), str(int(mute))],
+                           timeout=5)
+
+
+def set_muted(name, on):
+    inst = Instance(name).require()
+    inst.update(muted=on)
+    apply_mutes([inst])
+
+
+def run(name, uri=None):
+    inst = Instance(name).require()
+    if inst.pid:
+        raise Error(f"{name} is already running")
+    if uri:
+        try:
+            uri = sober_data.clean_link(uri)
+        except ValueError as e:
+            raise Error(str(e)) from None
+    inst.settle()
+    if inst.meta["pending_fps"]:
+        inst.apply_fps(inst.meta["pending_fps"])
+
+    env, flags = environment(inst), ["--unshare=ipc"]
+    # All Sober sound looks the same otherwise, so one instance could not be muted alone.
+    flags.append(f"--env=PULSE_PROP=application.id={sound_id(inst)}")
+    if inst.meta["separate_desktop"]:
+        desktop.start(inst)
+        env = desktop.environment(inst, env)
+        # Sober prefers Wayland, which would open it on the user's own desktop.
+        flags += ["--nosocket=wayland", "--socket=x11"]
+
+    cmd = scope_prefix(inst) + network_prefix() + ["flatpak", "run", *flags, APP_ID]
+    if uri:
+        cmd += ["--", uri]
+    with open(inst.log, "w") as log:
+        proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    inst.pid_file.write_text(f"{proc.pid} {start_time(proc.pid)}")
+    try:
+        proc.wait(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        inst.update(session_open=True, session_boot=boot_id(), last_started=int(time.time()),
+                    stop_requested=False, unexpected=False)
+        print(f"Started {name}")
+        if inst.meta["separate_desktop"] and inst.meta["start_macro"]:
+            try:
+                start_macro(name)
+            except (Error, OSError) as e:
+                raise Error(f"Sober started, but Revolution Macro did not: {e}") from None
+        return
+    lines = sober_data.redact(sober_data.tail(inst.log)).strip().splitlines()
+    raise Error(f"Sober did not start: {lines[-1] if lines else 'no error message'}")
+
+
+def start_many(names, delay, progress, cancelled=lambda name: False):
+    """Start instances one after another, carrying on past failures.
+
+    Calls progress(name, None) before each start and progress(name, result) after it,
+    where result is True, False if cancelled(name) said to skip it, or the exception.
+    """
+    started = False
+    for name in names:
+        deadline = time.monotonic() + (delay if started else 0)
+        while time.monotonic() < deadline and not cancelled(name):
+            time.sleep(0.1)
+        if cancelled(name):
+            progress(name, False)
+            continue
+        progress(name, None)
+        started = True
+        try:
+            run(name)
+        except Exception as e:
+            progress(name, e)
+        else:
+            progress(name, True)
+
+
+def stop(name):
+    inst = Instance(name).require()
+    pid = inst.pid
+    if not pid:
+        raise Error(f"{name} is not running")
+    inst.update(stop_requested=True)
+    # "flatpak kill" is unsafe here: pasta adds a PID namespace, so Flatpak records a
+    # PID that means something else on the host. pasta's child is that namespace's
+    # init, so killing it ends the whole instance, and pasta then exits.
+    for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+        os.kill(int(child), signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while inst.pid:
+        if time.monotonic() > deadline:
+            raise Error(f"{name} did not stop (PID {pid})")
+        time.sleep(0.05)
+    inst.settle(time.time())
+    print(f"Stopped {name}")
+
+
+def restart(name, uri=None):
+    if Instance(name).require().pid:
+        stop(name)
+    run(name, uri)
+
+
+def delete(name, yes=False):
+    inst = Instance(name).require_closed()
+    if not yes:
+        raise Error(f"this permanently deletes {inst.dir}, including its login. "
+                    "Add --yes to confirm")
+    shutil.rmtree(inst.dir)
+    groups = {g: [n for n in names if n != name] for g, names in settings()["groups"].items()}
+    if groups != settings()["groups"]:
+        update_settings(groups={g: names for g, names in groups.items() if names})
+    print(f"Deleted {name}")
+
+
+def set_low_resource(name, on):
+    """Switch to performance graphics, remembering the old mode so it can come back."""
+    inst = Instance(name).require_stopped()
+    key = "graphics_optimization_mode"
+    if on == inst.meta["low_resource"]:
+        return
+    if on:
+        old = sober_data.read_config(inst.config).get(key, "balanced")
+        sober_data.write_config(inst.config, {key: "performance"})
+        inst.update(low_resource=True, saved_graphics=old)
+    else:
+        sober_data.write_config(inst.config, {key: inst.meta["saved_graphics"] or "balanced"})
+        inst.update(low_resource=False, saved_graphics="")
+
+
+def clear_cache(name):
+    cache = Instance(name).require_stopped().sober / "cache"
+    if cache.is_symlink():
+        raise Error(f"{cache} is a link, so it was left alone")
+    if cache.exists():
+        shutil.rmtree(cache)
+
+
+def recopy_files(name):
+    """Replace Roblox's program files with Sober's copy. Login and settings are kept."""
+    inst = Instance(name).require_stopped()
+    origin = Path.home() / APP_DIR
+    paths = [rel for rel in SEED if rel.startswith("data/") and (origin / rel).exists()]
+    if not paths:
+        raise Error("Sober has no Roblox files to copy. Start Sober once first")
+    for rel in paths:
+        dst = inst.sober / rel
+        new = dst.with_name(dst.name + ".new")
+        shutil.rmtree(new, ignore_errors=True)
+        copy_tree(origin / rel, new)
+        shutil.rmtree(dst, ignore_errors=True)
+        os.rename(new, dst)
+
+
+def set_separate_desktop(name, on):
+    inst = Instance(name).require()
+    if inst.meta["separate_desktop"] != on:
+        inst.require_closed().update(separate_desktop=on)
+
+
+def play(name, separate, macro, uri=None):
+    """Start an instance in a chosen way, and remember that way for next time."""
+    set_separate_desktop(name, separate)
+    if separate:
+        Instance(name).update(start_macro=macro)
+    run(name, uri)
+
+
+def start_desktop(name):
+    desktop.start(Instance(name).require())
+
+
+def view_desktop(name, screen="main"):
+    inst = Instance(name).require()
+    desktop.start(inst)
+    desktop.view(inst, screen)
+
+
+def stop_desktop(name):
+    """Close the desktop and every program on it, including the instance."""
+    inst = Instance(name).require()
+    if inst.pid and inst.meta["separate_desktop"]:
+        stop(name)
+    desktop.stop(inst)
+
+
+def macro_installed():
+    return any((Path(base) / "app" / MACRO_ID).is_dir() for base in (
+        os.environ.get("FLATPAK_USER_DIR") or data_home() / "flatpak", "/var/lib/flatpak"))
+
+
+def macro_running(inst):
+    """Return whether Revolution Macro is open on the instance's desktop."""
+    try:
+        inode = (desktop.folder(inst) / "macro.lock").stat().st_ino
+        # Trying the lock instead could make a macro that starts right now give up.
+        locks = Path("/proc/locks").read_text()
+    except OSError:
+        return False
+    return re.search(rf"FLOCK .*:{inode} ", locks) is not None
+
+
+def start_macro(name):
+    """Start Revolution Macro on the instance's desktop, unless it is already running there.
+
+    It has to run there, because it clicks and captures on whichever desktop it is on. Its
+    window has a screen to itself, which is shown as a window on the user's desktop.
+    """
+    if not macro_installed():
+        raise Error("Revolution Macro is not installed")
+    inst = Instance(name).require()
+    if not inst.meta["separate_desktop"]:
+        raise Error(f"turn on {name}'s separate desktop first")
+    # Both use one pointer and keyboard, so the user's input is dropped while the macro plays.
+    logs = inst.home / ".var/app" / MACRO_ID / ".local/state/RevolutionMacro/logs"
+    macro = desktop.lock_command(inst, logs, "INFO: Starting Macro", "INFO: Macro Stopped", MACRO)
+    # The macro holds macro.lock for as long as it runs.
+    run_on_desktop(name, ["flock", "--nonblock", "--conflict-exit-code", "0",
+                          str(desktop.folder(inst) / "macro.lock"), *macro])
+    desktop.move_to_side(inst, "Revolution Macro")
+    if not desktop.viewing(inst, "side"):
+        desktop.view(inst, "side")
+
+
+def run_on_desktop(name, command):
+    inst = Instance(name).require()
+    desktop.start(inst)
+    proc = desktop.execute(inst, command, environment(inst))
+    try:
+        proc.wait(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        return
+    if proc.returncode:
+        raise Error(f"{command[0]} failed. See {desktop.folder(inst) / 'programs.log'}")
+
+
+def show():
+    for i in instances():
+        i.settle()
+        state = "running" if i.pid else "stopped"
+        print(f"{i.name}\t{state}{'' if i.ready else ' (setup not finished)'}")
+
+
+def start_all():
+    failed = []
+
+    def progress(name, result):
+        if isinstance(result, Exception):
+            failed.append(name)
+            print(f"intoxicated: {name}: {result}", file=sys.stderr)
+
+    start_many([i.name for i in instances() if not i.pid], settings()["launch_delay"], progress)
+    if failed:
+        raise Error(f"could not start: {', '.join(failed)}")
+
+
+def stop_all():
+    for i in instances():
+        if i.pid:
+            stop(i.name)
+
+
+def desktop_command(action, name, command=None):
+    if action == "exec":
+        run_on_desktop(name, command)
+    elif action in ("on", "off"):
+        set_separate_desktop(name, action == "on")
+    else:
+        {"start": start_desktop, "view": view_desktop, "stop": stop_desktop,
+         "macro": start_macro}[action](name)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="intoxicated", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="show instances")
+    sub.add_parser("start-all", help="start every stopped instance")
+    sub.add_parser("stop-all", help="stop every running instance")
+    for cmd, text in (("rename", "rename a stopped instance"),
+                      ("duplicate", "copy an instance's settings, without its login")):
+        p = sub.add_parser(cmd, help=text)
+        p.add_argument("name")
+        p.add_argument("new_name")
+    for cmd, text in (("create", "make a new instance"), ("run", "start an instance"),
+                      ("stop", "stop an instance"), ("delete", "delete an instance and its data")):
+        p = sub.add_parser(cmd, help=text)
+        p.add_argument("name")
+        if cmd == "run":
+            p.add_argument("uri", nargs="?", help="optional roblox:// link")
+        if cmd == "delete":
+            p.add_argument("--yes", action="store_true", help="confirm deletion")
+    p = sub.add_parser("desktop", help="use an instance's separate desktop")
+    actions = p.add_subparsers(dest="action", required=True)
+    for action, text in (("on", "run the instance on a desktop of its own"),
+                         ("off", "run the instance on your desktop"),
+                         ("start", "start the desktop"), ("view", "show the desktop in a window"),
+                         ("stop", "close the desktop and everything on it"),
+                         ("macro", "start Revolution Macro on the desktop"),
+                         ("exec", "run a program on the desktop")):
+        a = actions.add_parser(action, help=text)
+        a.add_argument("name")
+        if action == "exec":
+            a.add_argument("command", nargs="+", help="put -- before it")
+    args = vars(parser.parse_args(argv))
+    cmd = args.pop("cmd")
+    try:
+        {"list": show, "create": create, "run": run, "stop": stop, "delete": delete,
+         "rename": rename, "duplicate": duplicate, "start-all": start_all,
+         "stop-all": stop_all, "desktop": desktop_command}[cmd](**args)
+    except (Error, sober_data.ConfigError, OSError, subprocess.CalledProcessError) as e:
+        print(f"intoxicated: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,7 +4,6 @@ import struct
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 import zipfile
 import zlib
@@ -13,7 +12,6 @@ from unittest import mock
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import android
 import desktop
 import intoxicated as app
 import macro_bridge
@@ -21,7 +19,10 @@ import macro_data
 import nightcap
 import report
 import side_screen
-import sober_data as data
+import roblox_data as data
+
+
+COMMAND = nightcap.command
 
 
 class Tests(unittest.TestCase):
@@ -34,11 +35,8 @@ class Tests(unittest.TestCase):
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
-        p = mock.patch.object(app, "other_sober", return_value=False)  # the user's may be open
-        p.start()
-        self.addCleanup(p.stop)
-        p = mock.patch.object(nightcap, "installed", return_value=False)  # tests opt in
-        self.nightcap_installed = p.start()
+        p = mock.patch.object(nightcap, "command", return_value=["mocktail"])  # maybe not installed
+        self.command = p.start()
         self.addCleanup(p.stop)
 
     def mark_running(self, inst):
@@ -48,16 +46,6 @@ class Tests(unittest.TestCase):
         for name in ("../x", "a/b", "", ".", "..", "-x", "a\n"):
             with self.assertRaises(app.Error):
                 app.Instance(name)
-
-    def test_create_seeds_but_never_copies_cookies(self):
-        sober = self.home / app.APP_DIR / "data/sober"
-        (sober / "packages").mkdir(parents=True)
-        (sober / "packages/x.apk").write_text("apk")
-        (sober / "cookies").write_text("secret")
-        app.create("alt")
-        new = app.Instance("alt").home / app.APP_DIR / "data/sober"
-        self.assertTrue((new / "packages/x.apk").exists())
-        self.assertFalse((new / "cookies").exists())
 
     def test_delete_needs_yes_and_stopped(self):
         app.create("alt")
@@ -71,15 +59,24 @@ class Tests(unittest.TestCase):
         app.delete("alt", yes=True)
         self.assertFalse(inst.dir.exists())
 
-    def make(self, name, config='{"use_opengl": true}'):
+    def make(self, name):
         app.create(name)
-        inst = app.Instance(name)
-        inst.config.parent.mkdir(parents=True, exist_ok=True)
-        inst.config.write_text(config)
-        return inst
+        return app.Instance(name)
+
+    def start(self, name, link=None):
+        """Start an instance without starting anything. Returns its command and environment."""
+        game, real = mock.Mock(pid=os.getpid()), subprocess.Popen
+        game.wait.side_effect = subprocess.TimeoutExpired("x", 1)
+        with (mock.patch.object(app, "scope_prefix", return_value=[]),
+              mock.patch.object(app.shutil, "which", side_effect=lambda tool: f"/bin/{tool}"),
+              mock.patch.object(desktop, "start"),
+              mock.patch.object(app.subprocess, "Popen", side_effect=lambda cmd, **options:
+                                real(cmd, **options) if cmd[0] == "cp" else game) as popen):
+            app.run(name, link)
+        return popen.call_args.args[0], popen.call_args.kwargs["env"]
 
     def finish_session(self, inst, log, **meta):
-        marker = inst.home / app.SETUP_MARKER
+        marker = inst.home / nightcap.SETUP_MARKER
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
         inst.log.write_text(log)
@@ -91,7 +88,8 @@ class Tests(unittest.TestCase):
     def test_session_end(self):
         inst = self.make("alt")
         self.assertIsNone(inst.settle())  # instance made before metadata existed
-        self.assertEqual(self.finish_session(inst, "clean_exit_success"), "clean")
+        self.assertEqual(self.finish_session(
+            inst, "[diagnostic] native runtime exit_status=0"), "clean")
         self.assertIn(inst.meta["playtime"], (60, 61))
         self.assertIsNone(inst.settle())  # counted once only
         inst.update(session_open=True, last_started=1000, playtime=0)
@@ -102,31 +100,60 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.finish_session(inst, "boom", stop_requested=True), "clean")
         self.assertEqual(self.finish_session(inst, "boom", session_boot="old"), "clean")
 
-    def test_config_keeps_comments_and_unknown_keys(self):
-        inst = self.make("alt", '// hello\n// http://x\n{"fflags": {"A": 1}, "new": 2}')
-        data.write_config(inst.config, {"use_opengl": True})
-        self.assertTrue(inst.config.read_text().startswith("// hello\n// http://x\n{"))
-        self.assertEqual(data.read_config(inst.config),
-                         {"fflags": {"A": 1}, "new": 2, "use_opengl": True})
-        with self.assertRaises(data.ConfigError):
-            data.write_config(inst.config, {"fflags": {}})
-        inst.config.write_text("{broken")
-        with self.assertRaises(data.ConfigError):
-            data.write_config(inst.config, {"use_opengl": False})
-        self.assertEqual(inst.config.read_text(), "{broken")
-
     def test_duplicate_has_settings_but_no_login(self):
-        inst = self.make("alt", '{"use_opengl": true, "use_libsecret": true}')
-        storage = inst.sober / "data/sober/appData/LocalStorage"
-        storage.mkdir(parents=True)
-        (inst.sober / "data/sober/cookies").write_text("secret")
+        inst = self.make("alt")
+        config = inst.home / nightcap.CONFIG
+        config.parent.mkdir(parents=True)
+        config.write_text("theme: dark\nauth:\n  use_libsecret: true\n")
+        (inst.app_data / "LocalStorage").mkdir(parents=True)
+        (inst.home / nightcap.DATA / "auth").mkdir()
         inst.update(notes="private", colour="red")
         app.duplicate("alt", "copy")
         new = app.Instance("copy")
-        self.assertEqual(data.read_config(new.config), {"use_opengl": True, "use_libsecret": False})
+        self.assertEqual((new.home / nightcap.CONFIG).read_text(),
+                         "theme: dark\nauth:\n  use_libsecret: false\n")
         self.assertEqual((new.meta["colour"], new.meta["notes"]), ("red", ""))
-        self.assertFalse((new.sober / "data/sober/cookies").exists())
-        self.assertFalse((new.sober / "data/sober/appData").exists())
+        self.assertFalse((new.home / nightcap.DATA / "auth").exists() or new.app_data.exists())
+
+    def test_instance_from_sober_moves_to_nightcap(self):
+        inst = self.make("old")
+        cookies = inst.home / ".var/app/org.vinegarhq.Sober/data/sober/cookies"
+        cookies.parent.mkdir(parents=True)
+        cookies.write_text("secret")
+        inst.meta_file.write_text('{"runtime": "sober", "low_resource": true, "macro_mode": true}')
+        own = self.home / nightcap.DATA
+        (own / "payloads/1").mkdir(parents=True)
+        (own / "current.json").write_text("{}")
+        self.assertFalse(inst.ready)
+        self.start("old")
+        self.assertTrue((inst.home / nightcap.DATA / "payloads/1").is_dir())
+        self.assertEqual((cookies.read_text(), inst.fps), ("secret", 30))
+        inst.pid_file.unlink()
+        inst.app_data.mkdir(parents=True)
+        path = inst.app_data / data.FPS_FILE
+        path.write_text('<int name="FramerateCap">-1</int>')
+        inst.update(pending_fps=0)
+        self.start("old")
+        self.assertEqual(inst.fps, -1)  # the user's own choice is not replaced again
+
+    def test_old_android_needs_the_password_and_links_are_not_followed(self):
+        inst, outside = self.make("old"), self.home / "outside"
+        outside.mkdir()
+        (outside / "file").touch()
+        android = app.old_android(inst)
+        android.mkdir()
+        real = subprocess.run
+        with mock.patch.object(app.subprocess, "run") as run:
+            run.return_value.returncode = 126
+            with self.assertRaisesRegex(app.Error, "kept"):
+                app.delete("old", yes=True)
+        self.assertEqual(run.call_args.args[0][0], "pkexec")
+        self.assertEqual(run.call_args.args[0][-1], str(android.resolve()))
+        self.assertTrue(inst.dir.exists())
+        android.rmdir()
+        android.symlink_to(outside)
+        app.delete("old", yes=True)
+        self.assertTrue((outside / "file").exists() and not inst.dir.exists())
 
     def test_rename_and_delete_update_groups(self):
         self.make("one")
@@ -139,17 +166,9 @@ class Tests(unittest.TestCase):
         app.delete("uno", yes=True)
         self.assertEqual(app.settings()["groups"], {"g": ["two"]})
 
-    def test_low_resource_restores_graphics(self):
-        inst = self.make("alt", '{"graphics_optimization_mode": "quality"}')
-        app.set_low_resource("alt", True)
-        app.set_low_resource("alt", True)
-        self.assertEqual(data.read_config(inst.config)["graphics_optimization_mode"], "performance")
-        app.set_low_resource("alt", False)
-        self.assertEqual(data.read_config(inst.config)["graphics_optimization_mode"], "quality")
-
     def test_fps_is_inherited_once_settings_exist(self):
         xml = '<a>\n<int name="FramerateCap">{}</int>\n<int name="Other">-1</int>\n</a>'
-        main = self.home / app.app_data("sober")
+        main = self.home / nightcap.APP_DATA
         (main / data.FPS_FILE).parent.mkdir(parents=True)
         (main / data.FPS_FILE).write_text(xml.format(240))
         inst = self.make("alt")
@@ -166,7 +185,7 @@ class Tests(unittest.TestCase):
     def test_running_instance_is_protected(self):
         self.mark_running(self.make("alt"))
         for call in (lambda: app.rename("alt", "x"), lambda: app.clear_cache("alt"),
-                     lambda: app.recopy_files("alt"), lambda: app.set_low_resource("alt", True)):
+                     lambda: app.recopy_files("alt")):
             with self.assertRaisesRegex(app.Error, "running"):
                 call()
 
@@ -184,50 +203,6 @@ class Tests(unittest.TestCase):
         self.assertEqual((env["DISPLAY"], env["HOME"]), (":99", str(inst.home)))
         self.assertTrue(env["XAUTHORITY"].startswith(str(desktop.folder(inst))))
         self.assertNotIn("real", env.values())
-
-    def test_sober_only_moves_to_x11_on_a_separate_desktop(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        for on in (False, True):
-            inst.update(separate_desktop=on)
-            with (mock.patch.object(app, "network_prefix", return_value=[]),
-                  mock.patch.object(desktop, "start"),
-                  mock.patch.object(app.subprocess, "Popen") as popen):
-                popen.return_value.pid = os.getpid()
-                popen.return_value.wait.side_effect = app.subprocess.TimeoutExpired("x", 1)
-                app.run("alt")
-            self.assertEqual("--nosocket=wayland" in popen.call_args.args[0], on)
-            self.assertEqual(popen.call_args.kwargs["env"].get("DISPLAY") == ":99", on)
-            inst.pid_file.unlink()
-
-    def test_shared_folders_are_hidden_while_still_root(self):
-        with mock.patch.object(app.shutil, "which", return_value="pasta"):
-            prefix = app.network_prefix()
-            hide = app.hide_shared_folders()
-            start = prefix.index("--") + 1
-            self.assertEqual(prefix[start:start + len(hide)], hide)
-            self.assertEqual(prefix[start + len(hide):][:2], ["unshare", "--user"])
-            runtime = os.environ["XDG_RUNTIME_DIR"]
-            self.assertEqual(hide[-3:-1], [f"{runtime}/.flatpak/{app.APP_ID}",
-                                           f"{runtime}/app/{app.APP_ID}"])
-            with mock.patch.dict(os.environ):
-                del os.environ["XDG_RUNTIME_DIR"]
-                self.assertEqual(app.hide_shared_folders(), [])
-
-    def test_shared_folders_are_empty_inside_and_kept_outside(self):
-        root = ["unshare", "--user", "--map-root-user"]
-        if subprocess.run([*root, "--mount", "true"], capture_output=True).returncode:
-            self.skipTest("user namespaces are not allowed here")
-        folders = [Path(p) for p in app.hide_shared_folders()[-3:-1]]
-        folders[0].mkdir(parents=True)  # the other one does not exist yet
-        (folders[0] / "other").touch()
-        script = 'ls -A "$1" "$2"; touch "$1/mine" "$2/mine"'
-        done = subprocess.run([*root, *app.hide_shared_folders(), "sh", "-c", script, "x", *folders],
-                              capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertNotIn("other", done.stdout)
-        self.assertEqual([[f.name for f in folder.iterdir()] for folder in folders],
-                         [["other"], []])
 
     def test_macro_only_starts_on_a_separate_desktop(self):
         inst = self.make("alt")
@@ -342,7 +317,7 @@ class Tests(unittest.TestCase):
 
     def test_report_leaves_out_private_details(self):
         inst = self.make("secretname")
-        store = inst.sober / "data/sober/appData/LocalStorage/appStorage.json"
+        store = inst.app_data / "LocalStorage/appStorage.json"
         store.parent.mkdir(parents=True)
         store.write_text(app.json.dumps({"UserId": "123456", "Username": "SomePlayer",
                                          "DisplayName": "Some Name"}))
@@ -369,7 +344,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ["alt", str(os.getuid())], result.stderr)
 
     def test_bridge_understands_only_what_the_macro_needs(self):
-        sober, link = app.APP_ID, "roblox://placeId=1&gameInstanceId=a-b"
+        sober, link = nightcap.SOBER_ID, "roblox://placeId=1&gameInstanceId=a-b"
         host = ["--host", "--directory=/x", "--clear-env", "--env=PATH=/evil"]
         for args, pid, expected in (
                 (["flatpak", "run", sober], None, ("open", None)),
@@ -434,7 +409,7 @@ class Tests(unittest.TestCase):
             return asking
 
         answers, a, b = [], "roblox://placeId=1", "roblox://placeId=2"
-        opening = ["flatpak", "run", app.APP_ID]
+        opening = ["flatpak", "run", nightcap.SOBER_ID]
         with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop)):
             first = ask(*opening, a)
             ask(*opening, a)  # repeated while the window is still opening
@@ -442,7 +417,7 @@ class Tests(unittest.TestCase):
             self.assertTrue(first.is_alive())
             ask(*opening, b)
             self.assertEqual(calls[1:], [("stop", "alt", False), ("run", "alt", b, False)])
-            self.assertEqual(bridge.handle(["flatpak", "kill", app.APP_ID]), (0, ""))
+            self.assertEqual(bridge.handle(["flatpak", "kill", nightcap.SOBER_ID]), (0, ""))
             first.join(1)
             self.assertFalse(first.is_alive())
             calls.clear()
@@ -462,22 +437,14 @@ class Tests(unittest.TestCase):
             desktop.save_state(inst, {})
             self.assertEqual(bridge.handle([*opening, a])[0], 1)  # the desktop was stopped
 
-    def test_home_page_is_recognised(self):
-        home = 'info: app_interface$json: {"place_id":"0","type":"game_loaded"}\n'
-        game = home.replace('"0"', '"123"')
-        joining = "info: Roblox: 1,2 [FLog::SingleSurfaceApp] launchUGCGame: (stage:LuaApp).\n"
-        for text, expected in ((home, True), (game + home, True), (home + game, False),
-                               (home + joining, False), ("", False),
-                               (f"info: Roblox: chat {home}", False)):
-            self.assertEqual(data.on_home_page(text), expected, text)
-
     def test_bridge_leaves_the_home_page_once_the_macro_captures(self):
         inst = self.make("alt")
         self.open_desktop(inst)
         lock = desktop.folder(inst) / "locked"
-        home = 'info: app_interface$json: {"place_id":"0","type":"game_loaded"}\n'
+        page = "[I/Roblox] 1,2 [FLog::SingleSurfaceApp] {}: (stage:x).\n"
+        home, game = page.format("returnToLuaApp"), page.format("launchUGCGame")
         nothing = lambda state: None
-        cases = ((home, nothing, True), (home.replace('"0"', '"123"'), nothing, False),
+        cases = ((home, nothing, True), (home + game, nothing, False),
                  (home, lambda state: state.update(pid=8), False),  # the macro reopened it
                  (home, lambda state: lock.unlink(), False))  # the macro stopped
         for log, meanwhile, closed in cases:
@@ -492,35 +459,6 @@ class Tests(unittest.TestCase):
                     bridge.leave_home_page()
             sleep.assert_called_once_with(bridge.SETTLE)
             self.assertEqual(handle.called, closed)
-
-    def test_macro_learns_the_server_of_androids_game(self):
-        inst = self.make_waydroid()
-        logs = android.folder(inst) / f"waydroid/data/data/{android.ROBLOX}/files/appData/logs"
-        logs.mkdir(parents=True)
-        first, second = (f"2026-12-26T17:04:28.243Z,28.2,37b53cf0,6 [FLog::Output] ! Joining game "
-                         f"'{n * 8}-1111-2222-3333-444444444444' place 1 at 10.0.0.1" for n in "ab")
-        old, new = logs / "1_last.log", logs / "2_last.log"
-        old.write_text(first)
-        os.utime(old, (1, 1))  # from an earlier session, so it must not count
-        real = android.subprocess.Popen
-        with mock.patch.object(android.subprocess, "Popen",
-                               lambda cmd, **options: real(
-                                   cmd[1:], restore_signals=False, **options)):  # as pkexec does
-            joins = android.joins(inst, time.time() - 5)
-            threading.Timer(0.3, new.write_text, (f"secret\n{second}\n",)).start()
-            self.assertEqual(next(joins), second)
-            joins.close()  # must not wait for ever: the helper has to notice
-
-        sober = inst.home / f".var/app/{app.APP_ID}/data/sober"
-        (sober / "sober_logs").mkdir(parents=True, exist_ok=True)
-        (sober / "sober_logs/2026-01-01_00-00-00.log").write_text("Sober's own")
-        latest = sober / "sober_logs/latest.log"
-        for line in (first, "", second):
-            android.share_server(inst, line)
-            self.assertEqual(latest.read_text(), line and f"info: Roblox: {line}\n")
-            self.assertEqual([p.read_text().strip() for p in (sober / "appData/logs").iterdir()],
-                             [line])
-            self.assertEqual(len(list((sober / "sober_logs").iterdir())), 3)  # theirs, ours, link
 
     def test_only_the_user_stopping_holds_the_macro(self):
         inst = self.make("alt")
@@ -627,10 +565,9 @@ class Tests(unittest.TestCase):
                         '<token name="SavedQualityLevel">10</token>')
         app.set_macro_mode("alt", True)
         self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (30, 1))
-        self.assertTrue(inst.meta["low_resource"])
         app.set_macro_mode("alt", False)
         self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (240, 10))
-        self.assertFalse(inst.meta["low_resource"] or inst.meta["macro_mode"])
+        self.assertFalse(inst.meta["macro_mode"])
 
     def test_lock_follows_the_log(self):
         for text, before, expected in (("", True, True), ("", False, False), ("Go", False, True),
@@ -740,228 +677,6 @@ class Tests(unittest.TestCase):
         plain = "info: vulkan: create swapchain with w 912 h 998"
         self.assertEqual(data.redact(plain), plain)
 
-    def make_waydroid(self, name="droid"):
-        inst = self.make(name)
-        app.set_runtime(name, "waydroid")
-        return inst
-
-    def test_runtime_defaults_to_sober(self):
-        inst = self.make("old")
-        self.assertFalse(inst.waydroid)
-        self.assertEqual(inst.log.name, "output.log")
-        app.set_runtime("old", "waydroid")
-        self.assertTrue(inst.waydroid and inst.meta["separate_desktop"])
-        self.assertEqual(inst.log.name, "android.log")
-        with self.assertRaisesRegex(app.Error, "always"):
-            app.set_separate_desktop("old", False)
-        self.mark_running(inst)
-        with self.assertRaisesRegex(app.Error, "running"):
-            app.set_runtime("old", "sober")
-
-    def test_one_of_each_kind(self):
-        first, second, droid = self.make("a"), self.make("b"), self.make_waydroid()
-        other = self.make_waydroid("droid2")
-        self.assertEqual(app.startable(["a", "b", "droid", "droid2"]),
-                         (["a", "droid"], ["b", "droid2"]))
-        self.mark_running(first)
-        app.require_free(droid)
-        with self.assertRaisesRegex(app.Error, "a already uses Sober"):
-            app.require_free(second)
-        self.mark_running(droid)
-        with self.assertRaisesRegex(app.Error, "droid already uses Waydroid"):
-            app.require_free(other)
-        first.pid_file.unlink()
-        app.require_free(second)
-        app.other_sober.return_value = True  # the user's own Sober
-        with self.assertRaisesRegex(app.Error, "already open"):
-            app.require_free(second)
-
-    def test_android_start_and_failure(self):
-        inst = self.make_waydroid()
-        self.open_desktop(inst)
-
-        def start(inst, started):
-            started(mock.Mock(pid=os.getpid()))
-        with (mock.patch.multiple(android, start=start, turn_off_assistant=mock.DEFAULT,
-                                  install_roblox=mock.DEFAULT, open_game=mock.DEFAULT) as fake,
-              mock.patch.object(app, "stop") as stop):
-            app.run("droid", "roblox://placeId=5")
-            self.assertEqual(fake["open_game"].call_args.args[1], "roblox://placeId=5")
-            self.assertTrue(inst.meta["session_open"])
-            inst.pid_file.unlink()
-            with self.assertRaises(app.Error):
-                app.run("droid", "https://example.com")
-            fake["open_game"].side_effect = app.Error("no")
-            with self.assertRaisesRegex(app.Error, "no"):
-                app.run("droid")
-            stop.assert_called_once()  # or Android would go on without anyone knowing
-
-    def test_macro_opens_the_game_itself_after_the_first_time(self):
-        inst = self.make_waydroid()
-        self.open_desktop(inst)
-        inst.update(start_macro=True)
-        with (mock.patch.object(app, "start_android") as start,
-              mock.patch.object(app, "start_macro")):
-            app.run("droid")
-            self.assertTrue(start.call_args.args[2])  # the user has to log in
-            (inst.dir / "android").mkdir()
-            (inst.dir / "android/played").touch()
-            app.run("droid")
-            self.assertFalse(start.call_args.args[2])
-            app.run("droid", "roblox://placeId=5")
-            self.assertTrue(start.call_args.args[2])
-            app.run("droid", macro=False)
-            self.assertTrue(start.call_args.args[2])
-
-    def test_window_without_a_game_is_hidden(self):
-        inst = self.make_waydroid()
-        self.open_desktop(inst)
-        self.mark_running(inst)
-        bridge = macro_bridge.Bridge(inst)
-        self.assertTrue(bridge.outside_game())  # opened by hand, so the macro opens it again
-        with (mock.patch.object(android, "game_open", return_value=True) as game,
-              mock.patch.object(android, "hide_window") as hide):
-            bridge.opened = True
-            self.assertFalse(bridge.outside_game())
-            bridge.follow_window()
-            hide.assert_not_called()
-            game.return_value = False
-            bridge.follow_window()
-            bridge.follow_window()
-            hide.assert_called_once()
-            self.assertTrue(bridge.outside_game())
-
-    def test_each_android_has_its_own_folder(self):
-        a, b = self.make_waydroid("a"), self.make_waydroid("b")
-        homes = {android.environment(i, "wayland-9")["XDG_DATA_HOME"] for i in (a, b)}
-        self.assertEqual(homes, {str(a.dir / "android"), str(b.dir / "android")})
-        with mock.patch.dict(os.environ, {"SWAYSOCK": "x", "DISPLAY": ":0"}):
-            env = android.environment(a, "wayland-9")
-        self.assertFalse({"SWAYSOCK", "DISPLAY"} & set(env))
-        self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-9")
-
-    def test_adopt_moves_the_android(self):
-        inst = self.make_waydroid()
-        with mock.patch.object(android, "session_running", return_value=False) as running:
-            with self.assertRaisesRegex(app.Error, "no Android"):
-                app.adopt_android("droid")
-            (android.default_folder() / "data").mkdir(parents=True)
-            running.return_value = True
-            with self.assertRaisesRegex(app.Error, "running"):
-                app.adopt_android("droid")
-            running.return_value = False
-            app.adopt_android("droid")
-            self.assertTrue(inst.ready and not android.default_folder().exists())
-            (android.default_folder() / "data").mkdir(parents=True)
-            with self.assertRaisesRegex(app.Error, "already has"):
-                app.adopt_android("droid")
-
-    def test_deleting_android_asks_first_and_never_follows_links(self):
-        inst = self.make_waydroid()
-        folder, outside = inst.dir / "android", self.home / "outside"
-        outside.mkdir()
-        folder.symlink_to(outside)
-        with mock.patch.object(android, "as_root") as as_root:
-            with self.assertRaisesRegex(app.Error, "link"):
-                app.delete("droid", yes=True)
-            as_root.assert_not_called()
-            folder.unlink()
-            (folder / "waydroid/data").mkdir(parents=True)
-            as_root.side_effect = app.Error("closed")
-            with self.assertRaises(app.Error):
-                app.delete("droid", yes=True)
-            self.assertTrue(inst.home.exists())  # a refused password deletes nothing
-            as_root.side_effect = None
-            app.delete("droid", yes=True)
-            self.assertEqual(as_root.call_args.args[-2:], ("--", folder.resolve()))
-
-    def test_waydroid_setup(self):
-        system = self.home / "system"
-        (system / android.FEATURES).parent.mkdir(parents=True)
-        with (mock.patch.object(android, "SYSTEM", system),
-              mock.patch.object(android.shutil, "which", return_value="/bin/x")):
-            self.assertTrue(android.needs_setup())
-            (system / "waydroid.cfg").write_text("[waydroid]\nmount_overlays = False\n")
-            (system / android.FEATURES).write_text(android.NO_TOUCHSCREEN)
-            self.assertTrue(android.needs_setup())
-            done = subprocess.run(["sh", "-c", "waydroid() { :; }\n" + android.SETUP, "setup",
-                                   android.NO_TOUCHSCREEN, system / android.FEATURES,
-                                   system / "waydroid.cfg"], capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (0, ""))
-            self.assertFalse(android.needs_setup())
-        with mock.patch.object(android.subprocess, "run", return_value=mock.Mock(returncode=126)):
-            with self.assertRaisesRegex(app.Error, "password"):
-                android.as_root("true")
-
-    def test_roblox_install_leaves_the_play_stores_alone(self):
-        inst, package = self.make_waydroid(), self.home / "package"
-        (inst.dir / "android/waydroid/data").mkdir(parents=True)
-        package.mkdir()
-        with (mock.patch.object(android, "roblox_installed", return_value=False) as installed,
-              mock.patch.object(android.shutil, "which", return_value="/bin/x"),
-              mock.patch.object(android, "as_root", return_value="roblox-installed") as as_root):
-            self.assertFalse(android.install_roblox(inst, package))  # Sober has none
-            (package / "base.apk").write_text("one")
-            self.assertTrue(android.install_roblox(inst, package))
-            self.assertEqual(list((inst.dir / "android/waydroid/data/waydroid_tmp").iterdir()), [])
-            installed.return_value = True
-            android.install_roblox(inst, package)
-            self.assertEqual(as_root.call_count, 1)  # nothing new
-            (package / "base.apk").write_text("newer")
-            android.install_roblox(inst, package)
-            self.assertEqual(as_root.call_count, 2)
-            (inst.dir / "android/roblox-package").unlink()  # as with one from the Play Store
-            android.install_roblox(inst, package)
-            self.assertEqual(as_root.call_count, 2)
-
-    def test_macro_changes_servers_without_restarting_android(self):
-        inst = self.make_waydroid()
-        self.open_desktop(inst)
-        self.mark_running(inst)
-        opened, calls = [True], []
-
-        def close(_):
-            calls.append("close")
-            opened[0] = False
-
-        def open_game(_, link):
-            calls.append(link)
-            opened[0] = True
-        bridge = macro_bridge.Bridge(inst)
-        with (mock.patch.object(android, "game_open", side_effect=lambda _: opened[0]),
-              mock.patch.object(android, "close_game", side_effect=close),
-              mock.patch.object(android, "open_game", side_effect=open_game),
-              mock.patch.object(macro_bridge.time, "sleep", side_effect=lambda _: opened.insert(0, 0)),
-              mock.patch.object(app, "stop") as stop, mock.patch.object(app, "run") as run):
-            self.assertEqual(bridge.handle(["pgrep", "-x", "sober"])[0], 0)
-            self.assertEqual(bridge.handle(["flatpak", "kill", app.APP_ID]), (0, ""))
-            self.assertEqual(bridge.handle(["pgrep", "-x", "sober"]), (1, ""))
-            self.assertEqual(bridge.handle(["flatpak", "run", app.APP_ID, "roblox://placeId=5"])[0], 0)
-            self.assertEqual(calls, ["close", "roblox://placeId=5"])
-            self.assertEqual(bridge.handle(["flatpak", "run", app.APP_ID, "https://x.y"])[0], 1)
-            (desktop.folder(inst) / app.STOPPED).touch()
-            self.assertEqual(bridge.handle(["flatpak", "run", app.APP_ID])[0], 1)
-            stop.assert_not_called()
-            run.assert_not_called()
-
-    def make_nightcap(self, name="cap"):
-        self.nightcap_installed.return_value = True
-        return self.make(name)
-
-    def test_new_instances_use_nightcap_and_old_ones_keep_sober(self):
-        old = self.make("old")
-        old.meta_file.write_text("{}")  # from before there was a choice
-        self.assertEqual(old.meta["runtime"], "sober")
-        inst = self.make_nightcap()
-        self.assertTrue(inst.nightcap)
-        self.assertEqual(old.meta["runtime"], "sober")
-        app.duplicate("old", "copy")  # as its source, not the default
-        self.assertEqual(app.Instance("copy").meta["runtime"], "sober")
-        with mock.patch.object(nightcap.shutil, "which", return_value=None), \
-                self.assertRaisesRegex(app.Error, "not installed"):
-            app.set_runtime("old", "nightcap")
-        self.assertEqual(old.meta["runtime"], "sober")
-
     def test_nightcap_seed_has_no_login_and_can_be_deleted(self):
         own = self.home / nightcap.DATA
         (own / "auth").mkdir(parents=True)
@@ -975,7 +690,7 @@ class Tests(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_text("# mine\nauth:\n  use_libsecret: true\ngraphics:\n  # cap\n"
                           "  frame_rate_limit: 240\n  vsync: off\n")
-        inst = self.make_nightcap()
+        inst = self.make("cap")
         self.assertFalse((inst.home / nightcap.DATA / "auth").exists())
         self.assertEqual((inst.home / nightcap.CONFIG).read_text(),
                          "# mine\nauth:\n  use_libsecret: false\ngraphics:\n  # cap\n  vsync: off\n")
@@ -995,17 +710,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(nightcap.set_option(text, "auth", "k", "1"), expected)
         self.assertEqual(nightcap.set_option("b: 1\n", "auth", "k", None), "b: 1\n")
 
-    def test_any_number_of_nightcaps(self):
-        a, b, old = self.make_nightcap("a"), self.make_nightcap("b"), self.make_nightcap("old")
-        old.update(runtime="sober")
-        self.assertEqual(app.startable(["a", "b", "old"]), (["a", "b", "old"], []))
-        self.mark_running(a)
-        self.assertEqual(app.startable(["b", "old"]), (["b", "old"], []))
-        app.require_free(b)
-        app.require_free(old)
-
     def test_nightcap_command_and_environment(self):
-        inst, runtime = self.make_nightcap(), Path(os.environ["XDG_RUNTIME_DIR"])
+        inst, runtime = self.make("cap"), Path(os.environ["XDG_RUNTIME_DIR"])
         self.open_desktop(inst)
         (desktop.folder(inst) / "Xauthority").touch()
         for part in ("pulse", "hypr"):
@@ -1016,14 +722,9 @@ class Tests(unittest.TestCase):
         for on, parts in ((False, {"pulse", "bus", "wayland-7"}),
                           (True, {"pulse", f"{desktop.folder(inst).relative_to(runtime)}/Xauthority"})):
             inst.update(separate_desktop=on)
-            with (mock.patch.dict(os.environ, real), mock.patch.object(desktop, "start"),
-                  mock.patch.object(app.shutil, "which", side_effect=lambda tool: f"/bin/{tool}"),
-                  mock.patch.object(app, "scope_prefix", return_value=[]),
-                  mock.patch.object(app.subprocess, "Popen") as popen):
-                popen.return_value.pid = os.getpid()
-                popen.return_value.wait.side_effect = app.subprocess.TimeoutExpired("x", 1)
-                app.run("cap", "roblox://placeId=1")
-            cmd, env = popen.call_args.args[0], popen.call_args.kwargs["env"]
+            with (mock.patch.dict(os.environ, real),
+                  mock.patch.object(nightcap, "command", COMMAND)):
+                cmd, env = self.start("cap", "roblox://placeId=1")
             self.assertEqual(cmd[-3:], ["/bin/mocktail", "--play", "roblox://placeId=1"])
             start = cmd.index(str(inst.dir / "runtime")) + 1
             self.assertEqual(set(cmd[start:cmd.index("--", start)]), parts)
@@ -1072,7 +773,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(list(joins), [])
 
     def test_bridge_names_nightcaps_window(self):
-        inst = self.make_nightcap()
+        inst = self.make("cap")
         bridge = macro_bridge.Bridge(inst)
         with mock.patch.object(nightcap, "show_as_sober") as show:
             bridge.follow_window()
@@ -1080,19 +781,6 @@ class Tests(unittest.TestCase):
             self.mark_running(inst)
             bridge.follow_window()
             show.assert_called_once_with(inst)
-
-    def test_runtime_change_keeps_macro_mode_right(self):
-        xml = '<int name="FramerateCap">{}</int><token name="SavedQualityLevel">10</token>'
-        inst = self.make("alt")
-        inst.app_data.mkdir(parents=True)
-        path = inst.app_data / data.FPS_FILE
-        path.write_text(xml.format(144))
-        app.set_macro_mode("alt", True)
-        with mock.patch.object(nightcap.shutil, "which", return_value="/bin/mocktail"):
-            app.set_runtime("alt", "nightcap")
-        self.assertEqual(path.read_text(), xml.format(144))  # Sober's settings are back
-        self.assertTrue(inst.meta["macro_mode"])
-        self.assertEqual(inst.meta["pending_fps"], 30)
 
     def test_links_never_carry_login(self):
         target = quote("https://www.roblox.com/Game/PlaceLauncher.ashx?request=RequestGameJob"
@@ -1109,7 +797,7 @@ class Tests(unittest.TestCase):
     def test_account_and_avatar_address(self):
         inst = self.make("alt")
         self.assertIsNone(data.account(inst.app_data))
-        path = inst.sober / "data/sober/appData/LocalStorage/appStorage.json"
+        path = inst.app_data / "LocalStorage/appStorage.json"
         path.parent.mkdir(parents=True)
         path.write_text('{"UserId": "7", "Username": "bob", "DisplayName": "Bob"}')
         self.assertEqual(data.account(inst.app_data), {"id": "7", "username": "bob", "display": "Bob"})

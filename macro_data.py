@@ -2,7 +2,7 @@
 import re
 import time
 
-import sober_data
+import roblox_data
 
 MACRO_ID = "com.revolutionmacro.RevolutionMacro"
 SETTINGS = ".config/RevolutionMacro/settings.yaml"
@@ -59,7 +59,7 @@ class MacroLog:
             return
         kind, text = found.groups()
         if kind == "ERROR":
-            self.error, self.error_at = sober_data.redact(text)[:100], when
+            self.error, self.error_at = roblox_data.redact(text)[:100], when
             self.failed_opens += text.startswith("Failed to open Roblox")
         elif text.startswith("Starting Macro"):
             self.reset()
@@ -78,6 +78,6 @@ def copy_settings(source, target):
     text = _PRIVATE.sub(r'\1 ""', old.read_text())
     new.parent.mkdir(parents=True, exist_ok=True)
     if new.exists():
-        sober_data.write_atomic(new.with_name(f"settings-before-{int(time.time())}.yaml"),
+        roblox_data.write_atomic(new.with_name(f"settings-before-{int(time.time())}.yaml"),
                                 new.read_text())
-    sober_data.write_atomic(new, text)
+    roblox_data.write_atomic(new, text)

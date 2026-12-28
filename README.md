@@ -2,18 +2,18 @@
   <img src="data/org.intoxicated.Intoxicated-512.png" alt="Intoxicated logo" width="150">
   <h1>Intoxicated</h1>
   <p>Run several Roblox instances side by side on Linux, with
-  <a href="https://github.com/CoderDayton/nightcap">Nightcap</a> or <a href="https://sober.vinegarhq.org">Sober</a>,<br>
+  <a href="https://github.com/CoderDayton/nightcap">Nightcap</a>,<br>
   each with its own login, and hide any of them on a desktop of its own.</p>
 </div>
 
 ![Main window with four instances and the Play menu open](docs/images/main-window.png)
 
 > [!WARNING]
-> **Your accounts are at risk.** Neither Nightcap nor Sober supports multiple instances. Sober's FAQ
-> says Roblox considers the practice malicious, and Nightcap's says it can get your account suspended.
-> Macros can get accounts moderated too. Intoxicated deliberately gets around the single-instance check
-> of both, which may conflict with Sober's license agreement. It does not patch them or read their
-> memory. Nightcap also tells Roblox that your computer is a Windows 11 PC, which is its own default.
+> **Your accounts are at risk.** Nightcap does not support multiple instances. Its FAQ says
+> that they mean working around Roblox's restrictions, which can get your account suspended. Macros can
+> get accounts moderated too. Intoxicated deliberately gets around Nightcap's single-instance check. It
+> does not patch Nightcap or read its memory. Nightcap also tells Roblox that your
+> computer is a Windows 11 PC, which is its own default.
 
 ## Features
 
@@ -23,7 +23,7 @@
 - **[Revolution Macro](#revolution-macro-for-bee-swarm-simulator) support** for Bee Swarm
   Simulator, without giving up your mouse.
 - Start or stop everything, a selection, or a saved group.
-- Frame-rate, CPU and memory limits per instance, and Sober's settings and low-resource mode.
+- Frame-rate, CPU and memory limits per instance.
 - Choose which instance opens a link from the Roblox website.
 - Status, CPU, memory and session time, and a notification when an instance closes unexpectedly.
 - Macro performance mode, session summary, and notifications when the macro stops by itself.
@@ -39,14 +39,14 @@ these programs:
 
 | Needed for | Programs |
 |---|---|
-| Everything | [Nightcap](https://github.com/CoderDayton/nightcap) or [Sober](https://flathub.org/apps/org.vinegarhq.Sober), `pasta`, Python 3.10 or newer, PyGObject, GTK 4, libadwaita 1.6 or newer |
+| Everything | [Nightcap](https://github.com/CoderDayton/nightcap), `pasta`, Python 3.10 or newer, PyGObject, GTK 4, libadwaita 1.6 or newer |
 | Separate desktops | sway, Xwayland, openbox, wayvnc, TigerVNC, xrandr, xdotool |
 | Usage figures and limits | systemd |
 
 On Arch:
 
 ```bash
-yay -S nightcap-bin                              # or: flatpak install flathub org.vinegarhq.Sober
+yay -S nightcap-bin
 sudo pacman -S --needed passt python-gobject gtk4 libadwaita
 sudo pacman -S --needed sway xorg-xwayland openbox wayvnc tigervnc xorg-xrandr xdotool  # separate desktops
 ```
@@ -76,23 +76,14 @@ The [user guide](docs/user-guide.md) covers everything else.
 
 ## Several games at once
 
-New instances run with Nightcap, and any number of those can run together. Two ran side by side for
-seven minutes on Roblox's login screen. Longer sessions inside games are not tested yet.
+Any number of instances can run together. Two ran side by side for seven minutes on Roblox's login
+screen. Longer sessions inside games are not tested yet.
 
-Instances from before Nightcap keep Sober and their login. To change one, stop it and choose
-**Nightcap** under **Run with** on its page, then log in again. A second Sober crashes after one to
-four minutes, so Intoxicated only starts one. It can run beside Nightcap.
+## Instances from Sober
 
-An instance can also run in [Waydroid](https://waydro.id), an Android system in a container, with the
-official Roblox app for Android.
-
-1. Open the menu beside **Play** and choose **Play on Waydroid**.
-2. The first time, choose **Set Up** and enter your password. This installs Waydroid (on Arch) and
-   downloads Android.
-3. Log in to Roblox once. Each instance has its own Android, about 1 GB, with its own login.
-
-A computer can only run one Waydroid.
-[More about Waydroid](docs/user-guide.md#waydroid)
+Earlier versions of Intoxicated ran Sober or Waydroid. Those instances keep their names, groups and
+settings, but now start Nightcap, so log in to each again. Their old files stay in the instance's
+folder, including the old login, until you delete the instance.
 
 ## Revolution Macro for Bee Swarm Simulator
 
@@ -117,18 +108,18 @@ your computer.
 flowchart LR
   app[Intoxicated] --> a & b
   subgraph a [Instance in a normal window]
-    n1[Private network] --> s1[Nightcap or Sober with its own home folder]
+    n1[Private network] --> s1[Nightcap with its own home folder]
   end
   subgraph b [Instance on a separate desktop]
-    d[Hidden sway and Xwayland] --> n2[Private network] --> s2[Nightcap or Sober with its own home folder]
+    d[Hidden sway and Xwayland] --> n2[Private network] --> s2[Nightcap with its own home folder]
     d --> m[Revolution Macro, optional]
   end
   d -. preview and viewer .-> app
 ```
 
 - **Separate home folders** keep logins, settings and logs apart.
-- **Private networks.** Sober finds other instances through a fixed local port. `pasta` gives each
-  instance its own network with internet access, so each one has that port to itself.
+- **Private networks.** `pasta` gives each instance its own network with internet access, so they
+  cannot reach each other or programs on your computer.
 - **Private runtime folders.** Nightcap finds other instances through a lock file in `/run/user`, so
   each instance gets a folder of its own there.
 - **Hidden desktops.** Sway runs without a screen and hosts one Xwayland display. It keeps drawing
@@ -161,5 +152,5 @@ Revolution Macro or Withdrawal.
 
 ## License
 
-[MIT](LICENSE). It covers Intoxicated only, not Nightcap, Sober or Revolution Macro.
+[MIT](LICENSE). It covers Intoxicated only, not Nightcap or Revolution Macro.
 See [Contributing](CONTRIBUTING.md) to help.

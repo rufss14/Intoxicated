@@ -12,7 +12,7 @@ from pathlib import Path
 
 import desktop
 import macro_data
-import sober_data
+import roblox_data
 
 PACKAGES = ("sway", "xorg-xwayland", "openbox", "wayvnc", "neatvnc", "tigervnc", "passt", "gtk4",
             "libadwaita", "mesa", "flatpak", "nightcap-bin", "nightcap-git")
@@ -37,7 +37,7 @@ def cleaner(inst):
     """Return a function that takes private details out of a text."""
     names = {str(Path.home()): "~", inst.name: "<instance>", socket.gethostname(): "<computer>",
              os.environ.get("USER", ""): "<user>"}
-    account = sober_data.account(inst.app_data) or {}
+    account = roblox_data.account(inst.app_data) or {}
     names |= {str(value): "<account>" for value in account.values()}
     # Longest first, as one may contain another. Very short ones would match everywhere.
     ordered = sorted((n for n in names if len(n) > 2), key=len, reverse=True)
@@ -45,7 +45,7 @@ def cleaner(inst):
     lower = {n.lower(): names[n] for n in ordered}
 
     def clean(text):
-        text = sober_data.redact(text)
+        text = roblox_data.redact(text)
         text = re.sub(r"\b(?:https?|wss?)://\S+", "<link>", text)
         text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<address>", text)
         text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<email>", text)
@@ -67,7 +67,6 @@ def summary(inst):
              f"Session: {os.environ.get('XDG_CURRENT_DESKTOP', '')}", f"Settings: {kept}",
              f"Game running: {bool(inst.pid)}. Desktop running: {desktop.running(inst)}. "
              f"Macro playing: {desktop.lock_active(inst)}. Size: {state.get('size')}"]
-    lines.append(output("flatpak", "info", "org.vinegarhq.Sober"))
     lines.append(output("flatpak", "info", macro_data.MACRO_ID))
     lines.append(output("pacman", "-Q", *PACKAGES))
     lines.append(output("free", "-m"))
@@ -92,7 +91,7 @@ def make(inst, path):
             z.writestr("summary.txt", clean(summary(inst)))
             for name, source in logs.items():
                 if source.exists():
-                    z.writestr(name, clean(sober_data.tail(source, 2 << 20)))
+                    z.writestr(name, clean(roblox_data.tail(source, 2 << 20)))
             for number in (1, 2):  # two pictures show whether anything still moves
                 try:
                     preview = desktop.Preview(inst)

@@ -4,6 +4,7 @@ Nightcap allows one game per user. Its lock is in /run/user/<uid> whatever HOME 
 instance gets a runtime folder of its own, with only the parts a game needs. Nightcap itself is
 not changed, and what it tells Roblox about the computer is left to Nightcap.
 """
+import calendar
 import os
 import re
 import shutil
@@ -11,12 +12,13 @@ import subprocess
 import time
 from pathlib import Path
 
-import android
 import desktop
 from desktop import Error
 
 PROGRAM = "mocktail"  # Nightcap kept the name of the project it comes from
 PACKAGE = "nightcap-bin"
+SOBER_ID = "org.vinegarhq.Sober"  # the only program that Revolution Macro looks for
+JOIN = re.compile(r"[\w:.,-]+ \[FLog::Output\] ! Joining game '[0-9a-f-]{36}' place \d+ at [\d.]+")
 DATA, CACHE = Path(".local/share/mocktail"), Path(".cache/mocktail")
 CONFIG = Path(".config/mocktail/config.yaml")
 APP_DATA = DATA / "android/data/files/appData"
@@ -128,7 +130,7 @@ def show_as_sober(inst):
         return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True,
                               timeout=5).stdout
     for window in xdotool("search", "--onlyvisible", "--classname", f"^{PROGRAM}$").split():
-        xdotool("set_window", "--classname", "sober", "--class", "org.vinegarhq.Sober",
+        xdotool("set_window", "--classname", "sober", "--class", SOBER_ID,
                 "--name", "Sober", window)
 
 
@@ -147,7 +149,35 @@ def joins(log, alive, pause=1):
         position += len(text[0]) + len(text[1])
         found = [line for line in (part.strip().removeprefix("[I/Roblox] ")
                                    for part in text[0].decode(errors="replace").splitlines())
-                 if android.JOIN.fullmatch(line)]
+                 if JOIN.fullmatch(line)]
         if found:
             yield found[-1]
         time.sleep(pause)
+
+
+def share_server(inst, line=""):
+    """Put a join line where Sober would log it, or start an empty log while a game is opening.
+
+    The macro learns its server from Sober's log and tells the other macros on its relay. Without
+    that, RBC Gather takes this one to be on the wrong server, and opens the game again for ever.
+    """
+    base = inst.home / f".var/app/{SOBER_ID}/data/sober"
+    ours, sobers = base / "appData/logs", base / "sober_logs"
+    for path in (ours, sobers):
+        path.mkdir(parents=True, exist_ok=True)
+
+    def console_log(seconds):
+        return sobers / time.strftime("%Y-%m-%d_%H-%M-%S.log", time.localtime(seconds))
+
+    for old in ours.glob("*_Player_00000_last.log"):  # only ever written here
+        written = calendar.timegm(time.strptime(old.name.split("_")[1], "%Y%m%dT%H%M%SZ"))
+        console_log(written).unlink(missing_ok=True)
+        old.unlink()
+    now = time.time()
+    name = time.strftime("2.750.0.2046_%Y%m%dT%H%M%SZ_Player_00000_last.log", time.gmtime(now))
+    (ours / name).write_text(line and f"{line}\n")
+    console_log(now).write_text(line and f"info: Roblox: {line}\n")
+    link = sobers / "latest.tmp"
+    link.unlink(missing_ok=True)
+    link.symlink_to(console_log(now))
+    link.replace(sobers / "latest.log")

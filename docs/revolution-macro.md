@@ -5,9 +5,8 @@ Bee Swarm Simulator. It needs the mouse, the keyboard and a view of the game, so
 over your computer. Intoxicated can run it with the game on a hidden desktop instead, so you can
 keep working.
 
-> **Your account is at risk.** Roblox can moderate accounts that use macros or multiple instances,
-> and Sober's license bans macros. A hidden desktop does not change that and hides nothing from
-> Roblox. Do not use an account you cannot afford to lose.
+> **Your account is at risk.** Roblox can moderate accounts that use macros or multiple instances.
+> A hidden desktop does not change that and hides nothing from Roblox. Do not use an account you cannot afford to lose.
 
 Intoxicated contains no part of Revolution Macro. You install it yourself, from its own developer.
 
@@ -64,20 +63,15 @@ browser. It can open nothing else on your computer:
 - If you stop the game in Intoxicated, the macro cannot open it again until you press Start in the macro
   or Play in Intoxicated.
 
-Opening the game and changing servers work in real use with Sober. Rejoining after a kick is not tested yet.
-
-On [Waydroid](user-guide.md#waydroid), only Roblox closes and opens again. Android keeps running.
-After the first time, Roblox stays closed until you press Start, so that the macro can open it with its
-own server link. If you opened Roblox yourself, the macro closes it and joins again.
+Opening the game and changing servers worked with Sober, which earlier versions used.
 
 ## Nightcap
 
-The macro only knows Sober. On an instance with Nightcap, Intoxicated therefore names the game's window
-"Sober" on the hidden desktop, and writes the line about the current server where Sober would. Nothing
-in the game or the macro is changed.
+The macro only knows Sober, another program that runs Roblox. Intoxicated therefore names the game's
+window "Sober" on the hidden desktop, and writes the line about the current server where Sober would.
+Nothing in the game or the macro is changed.
 
-**Playing this way is not tested yet.** If the macro does not recognise the game, choose **Sober** under
-**Run with** on the instance's page. That has a login of its own.
+**Playing with Nightcap is not tested yet**, and neither is rejoining after a kick.
 
 ## Friend messages
 
@@ -85,13 +79,6 @@ When a friend's name pops up, the macro clicks it away and leaves the pointer on
 The tooltip there hides the hive's prompt, so the macro does not see that it has a hive. It then
 stays on "Game Loaded", resets and walks into walls. On a 1920 × 1080 desktop, Intoxicated moves the
 pointer to the middle after a second. It does nothing else in the game.
-
-## Password with Waydroid
-
-When the macro opens on a Waydroid instance, the system asks for your password. Android keeps Roblox's
-log private, and the macro needs one line of it: the server that the game is on. RBC Gather compares
-that with your main account's server. Without the password, the macro still works alone, but RBC Gather
-keeps opening the game again.
 
 ## Connecting macros with a relay
 

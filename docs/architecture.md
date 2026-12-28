@@ -1,49 +1,8 @@
 # Architecture
 
-Findings about Sober come from watching version 1.8.0 from the outside: its files, sockets, logs
-and processes. Nightcap is open source (Apache 2.0), so its section also uses its code. Sober's license bans reverse engineering, so nothing here relies on
-disassembly, patching or reading its memory. Keep it that way.
-
-## Sober's single-instance check
-
-Sober listens on `127.0.0.1:55097`. When a second Sober shares the same loopback
-interface, one of two things was seen:
-
-- the first instance quits, or
-- both run for about 20 seconds, then the second shows "There's a frozen instance of
-  this app running in the background".
-
-| Tried | Result |
-|---|---|
-| Separate `HOME` only | Fails. Files are not how instances find each other |
-| `--unshare=ipc` | Fails on its own. Kept as harmless extra isolation |
-| `--unshare=network` | Fails. Sober needs the internet to start |
-| Private network with internet | Works. Each instance owns its own port 55097 |
-
-Tests must last longer than 20 seconds. A 13-second test once looked like success.
-
-### The later abort
-
-With private networks, one instance still ended 72 to 198 seconds after its start, with
-`application called abort: status != SL_RESULT_SUCCESS`. In all 28 cases another Sober was
-running, and the one started last ended, even when that was the user's normal Sober. The same
-instance ran alone for 600 seconds, and survived 360 seconds of heavy CPU and GPU load. The cause is
-unknown, and nothing here prevents it yet. The message names an audio library, but it
-also aborted without access to the sound server, without a macro playing and without joining a game.
-
-| Hidden from the other Sober | Result |
-|---|---|
-| Folders Flatpak shares between instances of an app | Aborted after 154 seconds |
-| Those, the session and accessibility buses, and Discord's socket | Aborted after 72 seconds |
-| All of those, with its own copy of Sober's program files | Aborted after 91 seconds |
-
-What is left includes the computer's hardware details and internet address, which a server could
-compare. That is a guess. Do not fake either one: it would be evading what looks like a deliberate
-check, and it puts accounts at more risk.
-
-The shared folders are `$XDG_RUNTIME_DIR/.flatpak/<app>/`, which holds every instance's `/tmp` and
-`/run/user/<uid>` whatever `HOME` is, and `$XDG_RUNTIME_DIR/app/<app>/`. `hide_shared_folders()`
-mounts an empty tmpfs over both. It is kept as extra isolation.
+Every instance is a [Nightcap](https://github.com/CoderDayton/nightcap) of its own. Nightcap is open
+source (Apache 2.0), so these findings come from its code and from watching it run. Nothing here
+patches it or reads its memory. Keep it that way.
 
 ## Nightcap
 
@@ -57,7 +16,7 @@ mounts an empty tmpfs over both. It is kept as extra isolation.
   only the wanted parts back: sound, and either the hidden desktop's X password, or the real desktop's
   Wayland socket, session bus and Discord. Without the bus, a hidden instance shows no tray icon on
   the user's desktop.
-- **Tested.** Two ran together for 420 seconds on the login screen, without Sober's later abort. Not
+- **Tested.** Two ran together for 420 seconds on the login screen. Not
   tested: logged in, inside games, or with the macro. Roblox's servers could still compare accounts.
 - **Its makers' view.** Nightcap's FAQ refuses multiple instances, because Roblox prohibits getting
   around its protections and can suspend accounts.
@@ -70,32 +29,36 @@ mounts an empty tmpfs over both. It is kept as extra isolation.
 - **For the macro.** `show_as_sober()` renames the window twice a second at most, as a restart makes a new
   one. `joins()` reads the current server from `output.log`, and `share_server()` writes it as Sober would.
 
-New instances get `default_runtime()`. `DEFAULT_META` still says "sober", because instances without
-that key are older and have their login there. Never change those by themselves.
+### Instances from earlier versions
+
+Intoxicated used to run Sober and Waydroid too. Such an instance has no Nightcap files, so
+`start_game()` calls `seed()`, which only copies what is missing. With macro performance mode on, it
+gets the 30 FPS that mode sets. The files of Sober (`.var/app/org.vinegarhq.Sober`, with a login) and
+Android (`android`) are never read, and go when the instance is deleted. Android's belong to other
+users, so `delete_android()` asks for the password first and never follows a link.
 
 ## How an instance is launched
 
-`run()` in `intoxicated.py` builds one nested command. For Nightcap, the third line gives it its runtime
-folder, and the last one starts `mocktail --play`:
+`run()` in `intoxicated.py` builds one nested command:
 
 ```text
 systemd-run --user --scope     usage figures and limits (skipped without systemd)
   pasta                        private network with internet, no root needed
-    unshare --mount            hides the folders Flatpak shares between instances
+    unshare --mount            gives it a runtime folder of its own
       unshare --user           maps us back from root to the real user
-        flatpak run            Sober, with HOME set to the instance's folder
+        mocktail --play        Nightcap, with HOME set to the instance's folder
 ```
 
 - **pasta options:** `-t/-u/-T/-U none` turn off port forwarding in both directions, and
   `--no-map-gw` keeps the host unreachable through the gateway address.
-- **unshare --mount:** see [the later abort](#the-later-abort). Mounting needs root, so it comes
+- **unshare --mount:** see [Nightcap](#nightcap). Mounting needs root, so it comes
   before the user is mapped back. The mounts end with the instance.
-- **unshare --user:** pasta makes us root inside its namespace. D-Bus and Flatpak need the real
+- **unshare --user:** pasta makes us root inside its namespace. D-Bus and Nightcap need the real
   user ID, so it is mapped back.
-- **Sound:** `PULSE_PROP` gives an instance's sound its own `application.id`. Without it all Sober
-  sound looks the same, and `apply_mutes()` could not mute one instance alone.
+- **Sound:** `PULSE_PROP` gives an instance's sound its own `application.id`. Without it all games
+  sound the same, and `apply_mutes()` could not mute one instance alone.
 - **Environment:** `FLATPAK_USER_DIR` and `XAUTHORITY` keep pointing at the real home, so
-  per-user Flatpak installs, overrides and X11 still work. The `XDG_*_HOME` variables are
+  a per-user install of the macro and X11 still work. The `XDG_*_HOME` variables are
   removed, so they cannot point instances at shared folders.
 
 ## Separate desktops
@@ -123,9 +86,9 @@ unshare ... openbox            with our own config; also one for each "desktop e
 - **Two pointers:** X11 allows several. The macro moves the main one, and the user gets another with
   its own keyboard on the small screen, so neither disturbs the other. F1 to F3 still go to the main
   keyboard, where the macro looks for its hotkeys. `XIWarpPointer` moves the second pointer because
-  XTest would also send raw motion, which can turn a game's camera. Sober ignored short key presses
-  while the main pointer was outside the game, so `keep_pointer()` moves it back if a program takes
-  it away.
+  XTest would also send raw motion, which can turn a game's camera. Sober, used earlier, ignored
+  short key presses while the main pointer was outside the game, so `keep_pointer()` moves it back if
+  a program takes it away.
 - **Clipboard:** you can paste into the macro's window, but nothing is copied out of it, and the
   game's window has no clipboard. The viewer sends whatever you copy, once its window has focus.
   Any program on the desktop could read that, so `side_screen.py` holds it until you press Ctrl+V,
@@ -142,9 +105,9 @@ unshare ... openbox            with our own config; also one for each "desktop e
   It is a separate process because Xlib ends its process when the X server goes away. The app asks 15
   times a second, 30 for the enlarged view, and only while its window can be seen. While the macro
   plays unseen it asks every five seconds, and compares checksums to spot a frozen game.
-- **Macro bridge:** Revolution Macro opens Sober with `flatpak-spawn --host flatpak run
-  org.vinegarhq.Sober roblox://placeId=…`, adding `&gameInstanceId=…` to change servers. A running
-  Sober cannot take a link, so it first closes it with `flatpak kill`, and it checks for Sober
+- **Macro bridge:** Revolution Macro only knows Sober, which it opens with `flatpak-spawn --host flatpak run
+  org.vinegarhq.Sober roblox://placeId=…`, adding `&gameInstanceId=…` to change servers. It
+  first closes the game with `flatpak kill`, and it checks for the game
   with `flatpak ps` and `pgrep`. The real flatpak-spawn needs the session bus, which would let it
   run anything on the host. `macro_bridge.py` puts a stand-in first in the macro's `PATH`, which
   sends the command over a socket. The other side never runs it: it recognises these few commands,
@@ -153,12 +116,12 @@ unshare ... openbox            with our own config; also one for each "desktop e
   - `xdg-open` has a stand-in too, for the macro's login page, as the real one also needs the
     session bus. Only links to `revolutionmacro.com` open, in the user's default browser. The
     login returns to the macro through `127.0.0.1`, as it shares the host's network.
-  - Opening waits until Sober ends, as `flatpak run` does.
-  - The same link again while Sober runs is a retry, so it does not restart Sober.
-  - `stopped-by-user` marks a stop from Intoxicated. The macro may not open Sober again until it
+  - Opening waits until the game ends, as `flatpak run` does.
+  - The same link again while the game runs is a retry, so it does not restart the game.
+  - `stopped-by-user` marks a stop from Intoxicated. The macro may not open the game again until it
     starts playing anew (`locked` is newer) or the user presses Play.
-  - With Sober on Roblox's home page, the macro waited over a minute for the game before it
-    reopened Sober. The bridge closes Sober after Start if its log ends on that page. It
+  - With Roblox on its home page, the macro waited over a minute for the game before it
+    reopened it. The bridge closes the game after Start if its log ends on that page. It
     waits three seconds: if the window goes while the macro starts its capture, the macro shows
     "Capture failed (lost_identity)".
 - **Computer name:** the macro's name on a relay is `computer/user/account`, which it does not let
@@ -172,63 +135,22 @@ unshare ... openbox            with our own config; also one for each "desktop e
   `-displayfd` picked `:0` while Hyprland was using it, and replaced its socket.
 - **Files:** `$XDG_RUNTIME_DIR/intoxicated/<name>-<hash>/` holds the X password, sockets, logs
   and `state.json`. It is deleted when the desktop stops.
-- Sober gets `--nosocket=wayland --socket=x11`, because it prefers Wayland.
 
 A program can still reach the real desktop through `/dev/uinput`, a compositor's control
 socket or the session bus (portals, Flatpak's host access), if its permissions include them.
 Remove those for each program. Flatpak always allows portals unless it gets `--no-session-bus`.
 
-## Waydroid
-
-`android.py` runs the official Android app instead of Sober, next to one Sober. One Sober and one
-Waydroid ran together for 6.5 minutes without the later abort.
-
-- **One per computer.** Waydroid's container, network and system folder are fixed. Only its data
-  folder follows `XDG_DATA_HOME`, so each instance sets that to its own `android` folder.
-- **A sway inside the desktop.** Waydroid needs Wayland, and the macro needs an X11 window with
-  Sober's class and title. A small sway with the X11 backend is both. It is new at every start:
-  reloading it or changing its input devices while Android ran left `A` and `D` dead.
-- **No touchscreen.** sway's X11 backend adds a virtual one, and Android reports one by itself. Either
-  makes the game show "Tap", which the macro cannot read. The seat rules remove the first, and a
-  permissions file in Waydroid's overlay removes the second.
-- **Same size as Sober.** `GRID_UNIT_PX=8` gives Android a density of 160. At 180, the macro did
-  not recognise the game.
-- **Old mounts.** If Android starts while anything still uses the last one's overlay, Waydroid turns
-  overlays off for good. A new mount namespace copies those mounts, so ours use slave propagation,
-  and `wait_free()` checks before each start.
-- **No game, no window.** If the macro finds a window named Sober when it starts, it uses that and
-  never sends its link. So Roblox is not opened before the macro, except the first time, for the
-  login. Whenever no game is open, the small sway's window is unmapped, as Sober's would be gone.
-- **Roblox opened by hand** is closed when the macro starts playing, because nothing tells whether it
-  is in a game. The macro then opens it again with its own link.
-- **A mouse from the start.** Android's Roblox takes the last input for a touch until a mouse or key is
-  used. Bee Swarm Simulator then enables a thumbstick that was never made, its startup script fails
-  (`Thumbstick:35: attempt to index nil with 'Visible'`) and "Loading..." stays. `show_mouse()` moves the
-  pointer by one pixel for the 20 seconds in which a game joins.
-- **Changing servers.** Closing Roblox's window in the small sway keeps Android running, and the next
-  link opens as usual.
-- **Which server.** The macro reads its server's ID from Sober's log and sends it over the relay. In
-  Android it sent none, so RBC Gather saw the alt on the wrong server and opened the game again in a
-  loop. Android keeps Roblox's log private, so `joins()` runs a small helper as root for as long as the
-  macro's bridge lives. It only prints the "Joining game" lines, and `share_server()` writes them as
-  Sober would. Each close or server change starts an empty log, so an old ID is never sent.
-- **Installing Roblox.** Its package has two parts, which `waydroid app install` cannot install. `pm`
-  can, but only as root.
-
 ## Tracking and stopping
 
-pasta also creates a PID namespace, so Flatpak records a PID that means something else on
-the host. `flatpak ps` shows `1`, and `flatpak kill` would signal the wrong process.
-
-Instead, the `pid` file stores the host PID of the pasta process and its kernel start
+The `pid` file stores the host PID of the pasta process and its kernel start
 time, which guards against reused PIDs. `stop()` kills pasta's child. That child is the
 namespace's init, so the kernel ends everything inside, and pasta then exits.
 
 The process is called `passt.avx2` on some machines, so searching for `pasta` by process
 name can miss it.
 
-A session counts as **unexpected** when it ends with no Stop request and no
-`clean_exit_success` in the log. Reboots and closed setup windows are not counted.
+A session counts as **unexpected** when it ends with no Stop request and
+`ended_well()` finds no normal exit in the log. Reboots and first starts are not counted.
 
 ## Files on disk
 
@@ -238,19 +160,17 @@ A session counts as **unexpected** when it ends with no Stop request and no
   <name>/
     instance.json                 colour, notes, limits, playtime, session state
     pid                           "<host pid> <start time>"
-    output.log                    Sober's output, replaced at each start
-    home/                         HOME for this Sober
-      .var/app/org.vinegarhq.Sober/
-        config/sober/config.json                          Sober's settings
-        data/sober/cookies                                login: never read or copied
-        data/sober/appData/rbx-storage.db                 exists once setup is finished
-        data/sober/appData/GlobalBasicSettings_13.xml     Roblox settings, FramerateCap
-        data/sober/appData/LocalStorage/appStorage.json   account name and ID
+    output.log                    Nightcap's output, replaced at each start
+    home/                         HOME for this Nightcap
       .config/mocktail/config.yaml                        Nightcap's settings
       .local/share/mocktail/
         auth/                                             login: never read or copied
         payloads/, current.json                           Roblox's program files
-        android/data/files/appData/                       the same files as Sober's appData
+        android/data/files/appData/
+          rbx-storage.db                                  exists once setup is finished
+          GlobalBasicSettings_13.xml                      Roblox settings, FramerateCap
+          LocalStorage/appStorage.json                    account name and ID
+      .var/app/org.vinegarhq.Sober/data/sober/            the server line, for the macro
     runtime/                      only used while Nightcap starts
 ~/.cache/intoxicated/avatars/     avatar pictures, kept for 7 days
 ```
@@ -258,7 +178,7 @@ A session counts as **unexpected** when it ends with no Stop request and no
 Missing or invalid values in our JSON files fall back to defaults, so new settings need no
 migration.
 
-`SEED` in `intoxicated.py` and `nightcap.py` lists the only paths copied into new instances. Roblox's
+`SEED` in `nightcap.py` lists the only paths copied into new instances. Roblox's
 settings file does not exist until the first session, so an inherited frame-rate cap waits
 in `pending_fps` and is written at a later start.
 
@@ -269,12 +189,12 @@ in `pending_fps` and is written at a later start.
 | `intoxicated.py` | Core: instances, launching, stopping, metadata. Also the command line |
 | `desktop.py` | Hidden desktops: starting, stopping, viewing, and running programs on them |
 | `nightcap.py` | Runs an instance with Nightcap: its paths, runtime folder, settings and log |
-| `sober_data.py` | Reads and edits Sober's files, and Roblox's in either program: config, frame rate, account, usage, logs, links, avatars |
+| `roblox_data.py` | Reads and edits Roblox's files: frame rate, account, usage, logs, links, avatars |
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
 | `tests/screenshots.py` | Takes the pictures in `docs/images` |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |
 | `side_screen.py` | Shows the macro's window to viewers, with a pointer and keyboard of its own |
-| `macro_bridge.py` | Lets the macro open and close its own instance's Sober |
+| `macro_bridge.py` | Lets the macro open and close its own instance's game |
 | `macro_data.py` | Reads the macro's log and copies its settings |
 | `report.py` | Problem reports without private details |
 | `packaging/aur/PKGBUILD` | Arch package, built from GitHub |
@@ -298,11 +218,11 @@ The core and data files do not import GTK.
 ## Tests
 
 - `tests/test_intoxicated.py`: core and data files, in a temporary `HOME`.
-- `tests/test_gui.py`: runs the real app in headless sway with a fake `flatpak`, so real pasta
-  and systemd scopes are used but Sober never starts. Its tray watches a made-up D-Bus name,
+- `tests/test_gui.py`: runs the real app in headless sway with a fake `mocktail`, so real pasta
+  and systemd scopes are used but Nightcap never starts. Its tray watches a made-up D-Bus name,
   which keeps the test icon out of the real tray. A `sleep` process stands in for a desktop.
 
-Neither starts Sober, so changes to launching still need a manual run with real, throwaway
+Neither starts Nightcap, so changes to launching still need a manual run with real, throwaway
 instances.
 
 ## Roblox links
@@ -324,14 +244,5 @@ Joining a real game from a website link has not been confirmed yet.
 2. Run two throwaway instances for at least 6 minutes.
 3. Check that the window's class is still `mocktail` and that the log still has `native runtime
    exit_status=` and `[I/Roblox]` lines.
-
-## When Sober updates
-
-The port, log messages, file names and config keys above can all change. Check these first:
-
-1. Start one instance and find its listening port from inside its network, with
-   `/proc/<pid>/net/tcp`. Port 55097 appears there as `D739`.
-2. Run two throwaway instances for at least 6 minutes and look for `frozen instance` and
-   `SL_RESULT_SUCCESS` in both `output.log` files.
-3. Check that `GlobalBasicSettings_13.xml`, `appStorage.json` and `rbx-storage.db` still
-   have the same names.
+4. Check that `GlobalBasicSettings_13.xml`, `appStorage.json` and `rbx-storage.db` still have the same
+   names.

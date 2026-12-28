@@ -2,7 +2,7 @@
 
 sway runs without a screen or input devices, and shows one full-screen Xwayland. Programs
 started here can only reach that X server, so they never touch the user's own windows.
-Knows nothing about Sober. No GTK.
+Of the game it only knows the window's class. No GTK.
 """
 import ctypes
 import fcntl
@@ -157,7 +157,7 @@ def contained(cmd):
 
     Flatpak moves apps to a systemd scope of their own, and some linger after their X server
     is gone, so neither can be relied on. A PID namespace cannot be left.
-    Slave, so that a program here does not hold on to the files of an Android that was stopped.
+    Slave, so that what is mounted here never reaches the rest of the computer.
     """
     return ["unshare", "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL",
             "--propagation", "slave", "--mount-proc", "--", *cmd]

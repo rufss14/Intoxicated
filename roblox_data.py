@@ -1,4 +1,4 @@
-"""Reads and edits Sober's files for Intoxicated: config, account names, usage, logs, avatars."""
+"""Reads and edits Roblox's files for Intoxicated: settings, account names, usage, logs, avatars."""
 import json
 import os
 import re
@@ -8,71 +8,11 @@ import urllib.request
 from pathlib import Path
 
 
-APP_DATA = Path("data/sober/appData")  # Roblox's own folder. Nightcap has the same one elsewhere
-
-
 def write_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
-
-
-# --- config.json ---
-
-class ConfigError(Exception):
-    pass
-
-
-# key, title, explanation, default, choices (None means on/off)
-SETTINGS = (
-    ("graphics_optimization_mode", "Graphics", "Performance looks worse but runs faster",
-     "balanced", (("performance", "Performance"), ("balanced", "Balanced"), ("quality", "Quality"))),
-    ("use_opengl", "Use OpenGL", "Try this if Vulkan does not work on your computer", False, None),
-    ("enable_hidpi", "HiDPI", "Sharper picture on high-resolution screens", False, None),
-    ("enable_gamemode", "GameMode", "Let the system prioritise the game", True, None),
-    ("touch_mode", "Touch controls", "Show Roblox's touchscreen controls", "off",
-     (("off", "Off"), ("on", "On"), ("fake-off", "Hidden (fake off)"))),
-    ("close_on_leave", "Close when leaving a game", "Quit instead of returning to the home screen",
-     True, None),
-    ("use_console_experience", "Console interface", "Use Roblox's controller-friendly layout",
-     False, None),
-    ("discord_rpc_enabled", "Discord status", "Show what you are playing on Discord", False, None),
-)
-SETTING_KEYS = {s[0] for s in SETTINGS} | {"use_libsecret"}
-
-
-def _split_config(path):
-    """Return (leading comment lines, settings). Sober puts // comments above the JSON."""
-    try:
-        lines = path.read_text().splitlines()
-    except FileNotFoundError:
-        return [], {}
-    except (OSError, UnicodeDecodeError) as e:
-        raise ConfigError(f"Sober's settings file can't be read: {e}") from e
-    n = 0
-    while n < len(lines) and (not lines[n].strip() or lines[n].lstrip().startswith("//")):
-        n += 1
-    try:
-        data = json.loads("\n".join(lines[n:]))
-    except ValueError as e:
-        raise ConfigError("Sober's settings file is damaged, so it was left unchanged") from e
-    if not isinstance(data, dict):
-        raise ConfigError("Sober's settings file is damaged, so it was left unchanged")
-    return lines[:n], data
-
-
-def read_config(path):
-    return _split_config(path)[1]
-
-
-def write_config(path, changes):
-    unknown = set(changes) - SETTING_KEYS
-    if unknown:
-        raise ConfigError(f"unknown settings: {', '.join(sorted(unknown))}")
-    header, data = _split_config(path)
-    data.update(changes)
-    write_atomic(path, "\n".join([*header, json.dumps(data, indent=4)]) + "\n")
 
 
 # --- frame rate ---
@@ -163,14 +103,11 @@ SECRETS = (
 )
 
 PROBLEMS = (
-    ("frozen instance of this app", "Another Sober was detected",
+    ("already running for this user", "Another Nightcap was detected",
      "Stop this instance and start it again from Intoxicated."),
-    ("Failed to fetch remote manifest", "Sober could not go online",
-     "Check your internet connection, then start it again."),
-    ("Could not resolve hostname", "Sober could not go online",
+    ("Could not resolve hostname", "Nightcap could not go online",
      "Check your internet connection, then start it again."),
     ("No space left on device", "Your disk is full", "Free some space, then start it again."),
-    ("not installed", "Sober is not installed", "Run: flatpak install flathub org.vinegarhq.Sober"),
 )
 
 
@@ -195,20 +132,15 @@ def tail(path, size=512 * 1024):
 def problems(text):
     """Known problems in a log, as unique (title, advice) pairs."""
     # Roblox's own chatter is prefixed and may quote anything, so skip it.
-    own = "\n".join(line for line in text.splitlines() if " Roblox: " not in line)
+    own = "\n".join(line for line in text.splitlines() if not line.startswith("[I/Roblox]"))
     return list(dict.fromkeys((title, advice) for needle, title, advice in PROBLEMS if needle in own))
 
 
 def on_home_page(text):
     """Return whether a log ends on Roblox's home page. False if that is not certain."""
-    if re.search(r"^\[I/Roblox\] ", text, re.M):  # Nightcap has only Roblox's own lines
-        pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
-                           r"(launchUGCGame|returnToLuaApp): ", text, re.M)
-        return bool(pages) and pages[-1] == "returnToLuaApp"
-    pages = re.findall(r'^(?:.*\] (launchUGCGame): '
-                       r'|info: app_interface\$json: \{"place_id":"(\d+)","type":"game_loaded"\})',
-                       text, re.M)
-    return bool(pages) and pages[-1] == ("", "0")
+    pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
+                       r"(launchUGCGame|returnToLuaApp): ", text, re.M)
+    return bool(pages) and pages[-1] == "returnToLuaApp"
 
 
 # --- links ---

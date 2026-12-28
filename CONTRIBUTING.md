@@ -11,14 +11,14 @@ python3 tests/test_gui.py           # the real app off-screen, about 15 seconds;
 python3 tests/screenshots.py --screenshots docs/images   # new pictures for the README; also needs grim
 ```
 
-None of these start Sober. Set `INTOXICATED_DIR` to a temporary folder for anything you run by
+None of these start Nightcap. Set `INTOXICATED_DIR` to a temporary folder for anything you run by
 hand, or it acts on your real instances.
 
 ## Rules
 
-- **Sober is a black box.** No disassembly, patching or memory access. Learn from its files,
-  sockets, logs and process state.
-- **Leave logins alone.** Never read, copy or log `cookies`.
+- **Nightcap stays as it is.** No patching or memory access.
+- **Leave logins alone.** Never read, copy or log Nightcap's `auth` folder, or the `cookies` file that
+  instances from Sober still have.
 - **No macro files.** Do not add files, patterns, pictures or text from Revolution Macro or any
   other macro.
 - **No new dependencies** beyond the Python standard library and PyGObject.
@@ -26,6 +26,6 @@ hand, or it acts on your real instances.
 
 ## Reporting a bug
 
-Say which distribution, desktop and Sober version you use. Read any log before you post it:
+Say which distribution, desktop and Nightcap version you use. Read any log before you post it:
 `output.log` is not filtered and can contain login details. The app's log viewer hides the ones
 it recognises.

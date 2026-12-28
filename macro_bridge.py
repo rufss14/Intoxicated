@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Lets Revolution Macro open and close its own instance's game, and open its website.
 
-The macro opens Sober by running commands outside its sandbox with flatpak-spawn. On a separate
-desktop it may not do that: it could run anything, and Sober would open on the user's own
-desktop. So it gets a stand-in for flatpak-spawn, which only sends the command here. This side
-never runs that command. It recognises the few that the macro needs, and answers or does them
-for this one instance.
+The macro only knows Sober, a Flatpak, and opens it by running commands outside its sandbox with
+flatpak-spawn. On a separate desktop it may not do that: it could run anything, and the game would
+open on the user's own desktop. So it gets a stand-in for flatpak-spawn, which only sends the
+command here. This side never runs that command. It recognises the few that the macro needs, and
+answers or does them for this one instance, with its Nightcap in Sober's place.
 
 Its login page has the same problem: xdg-open needs the session bus. That gets a stand-in too,
 and only links to the macro's own website reach the user's browser.
@@ -20,9 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
-import android
 import desktop
 import intoxicated as core
 import nightcap
@@ -62,7 +60,8 @@ def understand(args, pid):
     """Return what a flatpak-spawn command asks for, as (kind, value).
 
     kind is "answer" with (exit code, text), "open" with a link or None, "close", or
-    "browse" with a link to the macro's website. Anything unknown is answered with a failure. pid is the running instance's, or None.
+    "browse" with a link to the macro's website. Anything unknown is answered with a failure.
+    pid is the running instance's, or None.
     """
     while args and args[0].startswith("--"):  # --host, --env and such change nothing here
         args = args[1:]
@@ -70,47 +69,39 @@ def understand(args, pid):
     match args:
         case ["flatpak", "run", *rest]:
             rest = [a for a in rest if not a.startswith("-")]
-            if rest[:1] == [core.APP_ID] and len(rest) <= 2:
+            if rest[:1] == [nightcap.SOBER_ID] and len(rest) <= 2:
                 return "open", rest[1] if len(rest) == 2 else None
         case ["xdg-open", link] if len(link) <= 8192 and WEBSITE.fullmatch(link):
             return "browse", link
-        case ["flatpak", "kill", core.APP_ID]:
+        case ["flatpak", "kill", nightcap.SOBER_ID]:
             return "close", None
         case ["kill", "-TERM" | "-KILL" | "-15" | "-9", target] if pid and target == str(pid):
             return "close", None
         case ["flatpak", "ps", "--columns=application,pid,child-pid"]:
-            return "answer", (0, f"{core.APP_ID}\t{pid}\t{pid}\n" if pid else "")
+            return "answer", (0, f"{nightcap.SOBER_ID}\t{pid}\t{pid}\n" if pid else "")
         case ["pgrep", *_, "-x", "sober"]:
             return found
         case ["pgrep", *_, "-f", pattern] if "vinegarhq" in pattern:
-            return "answer", (0, f"{pid} {core.APP_ID}\n") if pid else (1, "")
+            return "answer", (0, f"{pid} {nightcap.SOBER_ID}\n") if pid else (1, "")
         case ["sh", "-c", script] if "app-flatpak-org" in script and "/cgroup" in script:
             return found
     return "answer", (1, "")
 
 
 class Bridge:
-    # The macro starts capturing Sober's window within a second of Start. If the window goes during
-    # that, it shows "Capture failed". Once it captures, it reopens Sober without a word.
+    # The macro starts capturing the game's window within a second of Start. If the window goes
+    # during that, it shows "Capture failed". Once it captures, it reopens the game without a word.
     SETTLE = 3  # seconds
 
     def __init__(self, inst):
         self.inst, self.busy, self.link = inst, threading.Lock(), None
         self.desktop = desktop.state(inst).get("desktop")
-        self.opened = False  # whether the macro opened the game that runs in Android
-        self.shown = False
-        self.began = time.time()
 
     def alive(self):
         return desktop.running(self.inst) and desktop.state(self.inst)["desktop"] == self.desktop
 
-    def pid(self):
-        """The game's PID as the macro sees it. Android goes on running after its game closed."""
-        pid = self.inst.pid
-        return pid if not pid or not self.inst.waydroid or android.game_open(self.inst) else None
-
     def handle(self, args):
-        kind, value = understand(args, self.pid())
+        kind, value = understand(args, self.inst.pid)
         if kind == "answer":
             return value
         if kind == "browse":
@@ -139,51 +130,33 @@ class Bridge:
 
     def close(self):
         with self.busy:
-            if not self.pid():
+            if not self.inst.pid:
                 return 1, ""
             print("the macro closes the game", file=sys.stderr, flush=True)
-            if self.inst.waydroid:
-                android.close_game(self.inst)
-                android.share_server(self.inst)
-                self.opened = False
-            else:
-                core.stop(self.inst.name, by_user=False)
-                self.forget_server()
+            core.stop(self.inst.name, by_user=False)
+            nightcap.share_server(self.inst)
         return 0, ""
-
-    def forget_server(self):
-        """Empty the log that the macro reads its server from. Sober writes its own."""
-        if self.inst.nightcap:
-            android.share_server(self.inst)
 
     def open(self, link):
         if link:
-            link = core.sober_data.clean_link(link)
+            link = core.roblox_data.clean_link(link)
         with self.busy:
             if not self.alive():
                 raise core.Error("the desktop was stopped")
             if self.held():
                 raise core.Error("the user stopped it. Start the macro again to open it")
-            # A running Sober cannot take a link. The same link again means that the macro did
+            # The macro expects a new window for a new link. The same link again means that it did
             # not see the window yet, and restarting would only make that take longer.
-            if self.inst.pid and self.inst.waydroid:
-                if not self.pid() or link and link != self.link:
-                    print("the macro opens the game", file=sys.stderr, flush=True)
-                    android.share_server(self.inst)  # forget the last one before the next joins
-                    core.open_link(self.inst, link)
-                    self.opened = True
-                    self.link = link
-            elif self.inst.pid and link and link != self.link:
+            if self.inst.pid and link and link != self.link:
                 core.stop(self.inst.name, by_user=False)
             if not self.inst.pid:
                 print("the macro opens the game", file=sys.stderr, flush=True)
-                self.forget_server()
+                nightcap.share_server(self.inst)  # forget the last one before the next joins
                 core.run(self.inst.name, link, macro=False)
-                self.opened = True
                 self.link = link
             pid = self.inst.pid
-        while pid and self.pid() == pid and self.alive():  # as "flatpak run" does
-            time.sleep(1 if self.inst.waydroid else 0.2)
+        while pid and self.inst.pid == pid and self.alive():  # as "flatpak run" does
+            time.sleep(0.2)
         return 0, ""
 
     def played(self):
@@ -194,7 +167,7 @@ class Bridge:
             return None
 
     def leave_home_page(self):
-        """Close a Sober that is not in a game, so that the macro opens the game itself.
+        """Close a game that is on Roblox's home page, so that the macro opens the game itself.
 
         It would otherwise wait for the game in that window, and only reopen it after failing
         for over a minute.
@@ -203,52 +176,35 @@ class Bridge:
         if not pid or not began:
             return
         time.sleep(self.SETTLE)
-        # Not if the macro reopened Sober or stopped meanwhile. A new Sober may be joining a game.
+        # Not if the macro reopened it or stopped meanwhile. A new one may be joining a game.
         if self.inst.pid == pid and self.played() == began and self.outside_game():
-            self.handle(["flatpak", "kill", core.APP_ID])
+            self.handle(["flatpak", "kill", nightcap.SOBER_ID])
 
     def outside_game(self):
-        if self.inst.waydroid:  # nothing tells, so only trust a game that the macro opened
-            return not self.opened
-        return core.sober_data.on_home_page(self.inst.log.read_text(errors="replace"))
+        return core.roblox_data.on_home_page(self.inst.log.read_text(errors="replace"))
 
     def follow_window(self):
-        """Hide Android's empty window when Roblox was closed by hand or ended by itself.
-
-        Nightcap's window goes by itself, but needs its name for the macro each time it opens.
-        """
-        if self.inst.nightcap and self.inst.pid:
-            try:
-                nightcap.show_as_sober(self.inst)
-            except (core.Error, OSError, subprocess.SubprocessError) as e:
-                print(f"could not name the game's window: {e}", file=sys.stderr, flush=True)
-        if not self.inst.waydroid or not self.busy.acquire(blocking=False):
-            return  # it is being opened or closed now
+        """Name the game's window for the macro. A game that starts again has a new one."""
+        if not self.inst.pid:
+            return
         try:
-            shown = bool(self.pid())
-            if self.shown and not shown and self.inst.pid:
-                android.hide_window(self.inst)
-                self.opened = False
-            self.shown = shown
+            nightcap.show_as_sober(self.inst)
         except (core.Error, OSError, subprocess.SubprocessError) as e:
-            print(f"could not follow Android's window: {e}", file=sys.stderr, flush=True)
-        finally:
-            self.busy.release()
+            print(f"could not name the game's window: {e}", file=sys.stderr, flush=True)
 
     def follow_server(self):
         """Tell the macro which server the game is on, as Sober's log would."""
         try:
-            for line in (nightcap.joins(self.inst.log, self.alive) if self.inst.nightcap
-                         else android.joins(self.inst, self.began)):
+            for line in nightcap.joins(self.inst.log, self.alive):
                 if not self.alive():
                     return
-                android.share_server(self.inst, line)
+                nightcap.share_server(self.inst, line)
                 print("the macro can see which server the game is on", file=sys.stderr, flush=True)
         except (core.Error, OSError) as e:
             print(f"could not follow the game's server: {e}", file=sys.stderr, flush=True)
 
     def held(self):
-        """Return whether the user stopped Sober since the macro last started playing."""
+        """Return whether the user stopped the game since the macro last started playing."""
         here = desktop.folder(self.inst)
         try:
             stopped = (here / core.STOPPED).stat().st_mtime
@@ -276,8 +232,7 @@ class Bridge:
                 except (OSError, ValueError):
                     pass  # it gave up, or this was not the stand-in
 
-        if self.inst.waydroid or self.inst.nightcap:
-            threading.Thread(target=self.follow_server, daemon=True).start()
+        threading.Thread(target=self.follow_server, daemon=True).start()
         server.settimeout(0.5)
         before = self.played()
         while self.alive():
@@ -296,7 +251,7 @@ class Bridge:
 def main(name):
     inst = core.Instance(name).require()
     here = folder(inst)
-    # One per desktop. Not on the desktop itself: Sober has to outlive it, and its PIDs differ.
+    # One per desktop. Not on the desktop itself: the game has to outlive it, and its PIDs differ.
     with open(desktop.folder(inst) / "bridge.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

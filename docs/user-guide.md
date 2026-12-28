@@ -10,21 +10,18 @@
 Each new instance starts with a copy of your Roblox files, about 360 MB when this
 was written, and grows as you play.
 
-## Nightcap, Sober or Waydroid
-
-Choose under **Run with** on an instance's page. Each keeps a login and settings of its own, so after
-a change you log in again, and changing back brings the old login back.
-
-| | Runs together | Notes |
-|---|---|---|
-| Nightcap | Any number | What new instances use, if it is installed |
-| Sober | One | What instances from before Nightcap use |
-| Waydroid | One | See [Waydroid](#waydroid) |
+## Nightcap's settings
 
 New instances copy the settings of your own Nightcap, never its login. To change them for one
 instance, stop it and edit `home/.config/mocktail/config.yaml` in the instance's folder. Set the frame
-rate limit in Intoxicated instead. Low-resource mode and the list of settings are only for Sober.
-**Re-copy Roblox files** also brings an instance your own Nightcap's newer version of Roblox.
+rate limit in Intoxicated instead. **Re-copy Roblox files** also brings an instance your own Nightcap's
+newer version of Roblox.
+
+## Instances from Sober or Waydroid
+
+Intoxicated no longer runs these. Such an instance starts Nightcap instead, shows "Needs setup" until
+then, and needs a new login. Its old files stay until you delete the instance. Deleting one that had an
+Android asks for your password, because Android owns those files.
 
 ## Status
 
@@ -70,18 +67,14 @@ Click a card to open an instance. Stop it before changing its settings.
 - **Frame rate limit:** Roblox's own *Maximum Frame Rate*. New instances inherit it, but
   only from their second start, because Roblox creates its settings file during the
   first. You can also change it in Roblox's in-game menu.
-- **Low-resource mode:** switches to performance graphics and restores your earlier
-  choice when turned off.
 - **Macro performance mode:** the lowest graphics and 30 FPS, as Revolution Macro looks at the game
   30 times a second at most by default. The desktop also draws at 30 FPS and previews update less
   often. Turning it off puts your earlier settings back. Do that if the macro misses things.
 - **CPU limit:** the number of processor threads the instance may use.
 - **Memory limit:** slows the instance down above the limit rather than closing it.
   Below 2 GiB may stutter.
-- **Apply to All:** copies the Sober settings and frame rate limit to every other stopped
-  instance. Instances with Nightcap only get the frame rate limit. Resource limits are not copied.
 
-Limits apply at the next start. The keyring option (`use_libsecret`) of Nightcap and Sober is turned off
+Limits apply at the next start. The keyring option (`use_libsecret`) is turned off
 in new instances, because a shared keyring could mix up logins.
 
 ## Separate desktops
@@ -128,27 +121,6 @@ they can still use your files and devices as far as their own permissions allow.
 instance's folder as its home folder, so it has separate settings and can read that login.
 Give it a command that stays in the foreground: when the command exits, everything it
 started closes too.
-
-## Waydroid
-
-Choose Waydroid under **Run with** on an instance's page, or in the menu beside **Play**. Only one
-instance can use it at a time, next to any others.
-
-- **Set Up Waydroid** installs Waydroid (with pacman), downloads Android, and tells Android that this
-  computer has no touchscreen. Without that, Bee Swarm Simulator shows "Tap" instead of a key.
-  The row comes back if Waydroid turns this off.
-- **Each instance has its own Android** and Roblox login. The account shown in Intoxicated is the one
-  from Sober. Log in with the same one: Intoxicated cannot check it, and does not copy logins.
-- **An Android you already have** can be moved into an instance at its first start.
-- **Roblox is installed from the files that Sober downloaded.** This asks for your password, and
-  again after Roblox updates. Without those files, the Play Store opens instead, and then also
-  does the updates.
-- **Show Android** in the menu shows the whole system, for its settings or the Play Store.
-- **Google Assistant is turned off**, because the Super key would open it over the game.
-- Sober's settings, limits, volume and mute do not apply.
-
-If Bee Swarm Simulator stays on "Loading...", join again and keep moving the mouse over the game
-while it loads.
 
 ## Groups
 
@@ -202,9 +174,6 @@ intoxicated delete alt2 --yes         # permanent, including the login
 Names use letters, digits, `-` and `_`, up to 32 characters, and start with a letter or
 digit.
 
-`intoxicated runtime <name> nightcap|sober|waydroid` chooses what an instance runs with.
-`intoxicated waydroid setup`, `adopt <name>` and `show <name>` do the same as the app.
-
 ## Files and privacy
 
 Instances are in `~/.local/share/intoxicated/<name>`. That folder contains the account's
@@ -221,16 +190,11 @@ share it. The file on disk, `output.log`, is not filtered.
 
 | Problem | What to do |
 |---|---|
-| "There's a frozen instance of this app" | Start every instance from Intoxicated. If it still appears, Sober's check may have changed; see [Architecture](architecture.md#sobers-single-instance-check) |
-| An instance closes after one to four minutes while another runs, and its log ends with `SL_RESULT_SUCCESS` | This is Sober. Run the instances with Nightcap instead. See [Architecture](architecture.md#the-later-abort) |
 | "Nightcap is already running" | Start every instance from Intoxicated. If it still appears, Nightcap's check may have changed; see [Architecture](architecture.md#nightcap) |
 | "pasta is not installed" | Install the `passt` package |
-| Nightcap or Sober did not start | Read the message, then the instance's log |
+| Nightcap did not start | Read the message, then the instance's log |
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
 | Stuck at 60 FPS | Raise the frame rate limit, then check the CPU limit and your monitor's refresh rate |
 | Settings are greyed out | Stop the instance first, and its separate desktop if it has one |
 | The app looks unchanged after an update | Quit it from its menu or the tray, then reopen it |
-
-Do not use `flatpak kill` on these instances. Flatpak records the wrong process number
-for them. Use Stop.

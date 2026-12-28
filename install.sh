@@ -9,7 +9,7 @@ lib=$HOME/.local/lib/intoxicated
 bin=$HOME/.local/bin
 icons=$share/icons/hicolor
 desktop=$share/applications/$id.desktop
-files="intoxicated.py intoxicated_gui.py desktop.py side_screen.py macro_bridge.py macro_data.py nightcap.py report.py roblox_data.py tray.py"
+files="intoxicated.py intoxicated_gui.py desktop.py side_screen.py macro_bridge.py macro_data.py nightcap.py report.py roblox_data.py sober.py tray.py"
 
 if [ "${1:-}" = remove ]; then
     # Give Roblox links back to the previous program before our menu entry disappears.
@@ -52,6 +52,6 @@ Exec=python3 "$lib/intoxicated_gui.py" %u
 Icon=$id
 Terminal=false
 Categories=Game;
-Keywords=roblox;nightcap;multi;instance;
+Keywords=roblox;nightcap;sober;multi;instance;
 EOF
 echo "Installed. Open Intoxicated from your app menu, or run: intoxicated list"

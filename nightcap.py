@@ -13,11 +13,12 @@ import time
 from pathlib import Path
 
 import desktop
+import sober  # the only program that Revolution Macro looks for
 from desktop import Error
 
+NAME = "Nightcap"
 PROGRAM = "mocktail"  # Nightcap kept the name of the project it comes from
-PACKAGE = "nightcap-bin"
-SOBER_ID = "org.vinegarhq.Sober"  # the only program that Revolution Macro looks for
+INSTALL = "package: nightcap-bin"
 JOIN = re.compile(r"[\w:.,-]+ \[FLog::Output\] ! Joining game '[0-9a-f-]{36}' place \d+ at [\d.]+")
 OPENING = re.compile(r"\S+ \[FLog::SingleSurfaceApp\] launchUGCGame: .*")  # 0.5 s before JOIN
 DATA, CACHE = Path(".local/share/mocktail"), Path(".cache/mocktail")
@@ -28,6 +29,13 @@ SETUP_MARKER = APP_DATA / "rbx-storage.db"
 ROBLOX_FILES = DATA / "payloads", DATA / "current.json"
 # Copied into new instances to skip a download. The auth folder is never copied.
 SEED = CONFIG, CONFIG.with_name("fflags.json"), DATA / "asset_overlay", *ROBLOX_FILES
+
+PROBLEMS = (
+    ("already running for this user", "Another Nightcap was detected",
+     "Stop this instance and start it again from Intoxicated."),
+    ("Could not resolve hostname", "Nightcap could not go online",
+     "Check your internet connection, then start it again."),
+)
 
 # Keeps a view of the real folder just long enough to pick the wanted parts from it. --rbind,
 # because the kernel refuses to show a folder without the mounts inside it.
@@ -87,7 +95,7 @@ def runtime_parts(inst):
             if p != run and p.is_relative_to(run) and p.exists()]
 
 
-def runtime_prefix(inst):
+def root_prefix(inst):
     """Command prefix giving a process its own runtime folder. Needs to be root, as in pasta."""
     run = os.environ.get("XDG_RUNTIME_DIR")
     if not run:
@@ -97,10 +105,10 @@ def runtime_prefix(inst):
             run, str(inst.dir / "runtime"), *runtime_parts(inst), "--"]
 
 
-def command(uri):
+def command(inst, uri, sound_id):
     program = shutil.which(PROGRAM)
     if not program:
-        raise Error(f"Nightcap is not installed (package: {PACKAGE})")
+        raise Error(f"Nightcap is not installed ({INSTALL})")
     return [program, "--play", *([uri] if uri else [])]  # --play skips its own launcher
 
 
@@ -125,6 +133,13 @@ def ended_well(text):
     return bool(found) and found[-1] == "0"
 
 
+def on_home_page(text):
+    """Return whether a log ends on Roblox's home page. False if that is not certain."""
+    pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
+                       r"(launchUGCGame|returnToLuaApp): ", text, re.M)
+    return bool(pages) and pages[-1] == "returnToLuaApp"
+
+
 def show_as_sober(inst):
     """Give the game's window the name that Revolution Macro looks for. It only knows Sober."""
     env = desktop.environment(inst, os.environ)
@@ -133,7 +148,7 @@ def show_as_sober(inst):
         return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True,
                               timeout=5).stdout
     for window in xdotool("search", "--onlyvisible", "--classname", f"^{PROGRAM}$").split():
-        xdotool("set_window", "--classname", "sober", "--class", SOBER_ID,
+        xdotool("set_window", "--classname", "sober", "--class", sober.APP_ID,
                 "--name", "Sober", window)
 
 
@@ -181,7 +196,7 @@ def share_server(inst, line=""):
     The macro learns its server from Sober's log and tells the other macros on its relay. Without
     that, RBC Gather takes this one to be on the wrong server, and opens the game again for ever.
     """
-    base = inst.home / f".var/app/{SOBER_ID}/data/sober"
+    base = inst.home / f".var/app/{sober.APP_ID}/data/sober"
     ours, sobers = base / "appData/logs", base / "sober_logs"
     for path in (ours, sobers):
         path.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Drives the real app off-screen, with throwaway data and a fake Nightcap.
+"""Drives the real app off-screen, with throwaway data and fake programs.
 
-Needs sway and pasta. Never starts Nightcap, uses the network or shows windows.
+Needs sway and pasta. Never starts Nightcap or Sober, uses the network or shows windows.
     python3 tests/test_gui.py [--screenshots FOLDER]
 """
 import argparse
@@ -18,6 +18,11 @@ from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
 SCENARIOS = {"launch": (900, 680), "edit": (420, 700)}  # name -> window size
+FAKE_FLATPAK = """#!/bin/sh
+[ "$1" = info ] && exit 0
+echo "$*" >> "$HOME/calls"
+exec sleep 120
+"""
 FAKE_NIGHTCAP = """#!/bin/sh
 echo "$*" >> "$HOME/calls"
 [ -e "$HOME/crash" ] && { sleep 2; echo boom; exit 1; }
@@ -55,6 +60,8 @@ def start(name, tmp, screenshots):
     (tmp / "home").mkdir()
     (tmp / "bin/mocktail").write_text(FAKE_NIGHTCAP)
     (tmp / "bin/mocktail").chmod(0o755)
+    (tmp / "bin/flatpak").write_text(FAKE_FLATPAK)
+    (tmp / "bin/flatpak").chmod(0o755)
     (tmp / "bin/vncviewer").write_text(FAKE_VIEWER)
     (tmp / "bin/vncviewer").chmod(0o755)
     command = [sys.executable, "-B", str(Path(__file__).resolve()), "--inside", name]
@@ -109,6 +116,7 @@ class Driver:
         runtime = Path(os.environ["HOME"]).parent / "runtime"
         self.desktop.folder = lambda inst: runtime / inst.name  # not beside the user's desktops
         self.desktop.accepts = lambda path: True  # a real desktop would be started otherwise
+        gui.sober.running = lambda: False  # the user's may be open
         self.desktop.TOOLS = {"sway": "sway"}  # so the result does not depend on this computer
         self.Adw, self.GLib, self.Graphene, self.Gsk, self.Gtk = Adw, GLib, Graphene, Gsk, Gtk
         self.scenario, self.screenshots = scenario, screenshots
@@ -168,11 +176,12 @@ class Driver:
 
     def fake(self, name, account=None, ready=True, **meta):
         self.core.create(name)
+        self.core.set_runtime(name, meta.pop("runtime", "nightcap"))
         inst = self.core.Instance(name)
         app_data = inst.app_data
         (app_data / "LocalStorage").mkdir(parents=True)
         if ready:
-            (inst.home / self.core.nightcap.SETUP_MARKER).touch()
+            (inst.home / inst.program.SETUP_MARKER).touch()
             (app_data / self.data.FPS_FILE).write_text('<int name="FramerateCap">-1</int>')
         if account:
             (app_data / "LocalStorage/appStorage.json").write_text(json.dumps(
@@ -368,7 +377,22 @@ class Driver:
                             os.environ["WAYLAND_DISPLAY"]}, seen
         yield 300
         self.shot("launch-nightcap")
-        for name in ("alt", "main"):
+
+        # one Sober can run beside them. The message about a second one names the way out
+        for name in ("old1", "old2"):
+            self.fake(name, runtime="sober")
+        window.refresh()
+        window.start_together(["old1", "old2"])
+        yield self.running("alt", "main", "old1")
+        calls = (core.Instance("old1").home / "calls").read_text()
+        assert calls.startswith("run ") and self.gui.sober.APP_ID in calls, calls
+        window.toggle("old2")
+        yield lambda: self.dialog and not window.busy
+        assert "run old2 with Nightcap" in self.dialog.get_body(), self.dialog.get_body()
+        yield 300
+        self.shot("launch-second-sober")
+        self.dialog.force_close()
+        for name in ("alt", "main", "old1"):
             window.toggle(name)
         yield self.running()
         app.tray.visible = lambda: True
@@ -561,6 +585,45 @@ class Driver:
         yield 300
         self.shot("edit-link")
         self.dialog.force_close()
+        yield lambda: not self.dialog
+
+        # Sober: the page shows its settings, and they reach its file
+        assert page.runtime.get_selected() == 0 and page.runtime.get_sensitive()
+        assert not page.sober_rows and not page.low.get_visible()
+        yield 300
+        self.shot("edit-nightcap")
+        config = core.Instance("main").home / self.gui.sober.CONFIG
+        config.parent.mkdir(parents=True)
+        config.write_text('// comment\n{"use_opengl": false}')
+        page.runtime.set_selected(1)
+        yield lambda: core.Instance("main").runtime == "sober" and not window.busy
+        page = window.nav.get_visible_page()
+        assert "Unstable" in page.runtime.get_subtitle() and len(page.sober_rows) > 5
+        self.find(page, self.Adw.SwitchRow, title="Use OpenGL").set_active(True)
+        page.low.set_active(True)
+        assert self.gui.sober.read_config(config) == {"use_opengl": True,
+                                                      "graphics_optimization_mode": "performance"}
+        assert config.read_text().startswith("// comment\n")
+        assert page.graphics_row.get_selected() == 0  # shows Performance
+        assert not page.graphics_row.get_sensitive()
+        self.find(page, self.Adw.ComboRow, title="Frame rate limit").set_selected(3)
+        yield 300
+        self.shot("edit-sober")
+        core.set_runtime("alt", "sober")
+        page.ask_apply_all()
+        self.respond()
+        alt = core.Instance("alt")
+        assert self.gui.sober.read_config(alt.home / self.gui.sober.CONFIG)["use_opengl"] is True
+        assert alt.fps == core.Instance("main").fps == 240
+        yield lambda: not self.dialog
+        # if it cannot change, the row goes back to what the instance uses
+        installed, self.gui.nightcap.installed = self.gui.nightcap.installed, lambda: False
+        page.runtime.set_selected(0)
+        yield lambda: self.dialog and not window.busy
+        assert "not installed" in self.dialog.get_body(), self.dialog.get_body()
+        self.dialog.force_close()
+        assert page.runtime.get_selected() == 1
+        self.gui.nightcap.installed = installed
         yield lambda: not self.dialog
 
         # renaming keeps the page open on the new name

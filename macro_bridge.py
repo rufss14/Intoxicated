@@ -5,7 +5,7 @@ The macro only knows Sober, a Flatpak, and opens it by running commands outside 
 flatpak-spawn. On a separate desktop it may not do that: it could run anything, and the game would
 open on the user's own desktop. So it gets a stand-in for flatpak-spawn, which only sends the
 command here. This side never runs that command. It recognises the few that the macro needs, and
-answers or does them for this one instance, with its Nightcap in Sober's place.
+answers or does them for this one instance, also if it runs with Nightcap.
 
 Its login page has the same problem: xdg-open needs the session bus. That gets a stand-in too,
 and only links to the macro's own website reach the user's browser.
@@ -24,6 +24,7 @@ import time
 import desktop
 import intoxicated as core
 import nightcap
+import sober
 
 # Runs inside the macro's sandbox. -I and -S skip what it does not need, as it runs often.
 STAND_IN = '''#!/usr/bin/python3 -IS
@@ -69,20 +70,20 @@ def understand(args, pid):
     match args:
         case ["flatpak", "run", *rest]:
             rest = [a for a in rest if not a.startswith("-")]
-            if rest[:1] == [nightcap.SOBER_ID] and len(rest) <= 2:
+            if rest[:1] == [sober.APP_ID] and len(rest) <= 2:
                 return "open", rest[1] if len(rest) == 2 else None
         case ["xdg-open", link] if len(link) <= 8192 and WEBSITE.fullmatch(link):
             return "browse", link
-        case ["flatpak", "kill", nightcap.SOBER_ID]:
+        case ["flatpak", "kill", sober.APP_ID]:
             return "close", None
         case ["kill", "-TERM" | "-KILL" | "-15" | "-9", target] if pid and target == str(pid):
             return "close", None
         case ["flatpak", "ps", "--columns=application,pid,child-pid"]:
-            return "answer", (0, f"{nightcap.SOBER_ID}\t{pid}\t{pid}\n" if pid else "")
+            return "answer", (0, f"{sober.APP_ID}\t{pid}\t{pid}\n" if pid else "")
         case ["pgrep", *_, "-x", "sober"]:
             return found
         case ["pgrep", *_, "-f", pattern] if "vinegarhq" in pattern:
-            return "answer", (0, f"{pid} {nightcap.SOBER_ID}\n") if pid else (1, "")
+            return "answer", (0, f"{pid} {sober.APP_ID}\n") if pid else (1, "")
         case ["sh", "-c", script] if "app-flatpak-org" in script and "/cgroup" in script:
             return found
     return "answer", (1, "")
@@ -134,8 +135,13 @@ class Bridge:
                 return 1, ""
             print("the macro closes the game", file=sys.stderr, flush=True)
             core.stop(self.inst.name, by_user=False)
-            nightcap.share_server(self.inst)
+            self.forget_server()
         return 0, ""
+
+    def forget_server(self):
+        """Empty the log that the macro reads its server from. Sober writes its own."""
+        if self.inst.runtime == "nightcap":
+            nightcap.share_server(self.inst)
 
     def open(self, link):
         if link:
@@ -151,7 +157,7 @@ class Bridge:
                 core.stop(self.inst.name, by_user=False)
             if not self.inst.pid:
                 print("the macro opens the game", file=sys.stderr, flush=True)
-                nightcap.share_server(self.inst)  # forget the last one before the next joins
+                self.forget_server()
                 core.run(self.inst.name, link, macro=False)
                 self.link = link
             pid = self.inst.pid
@@ -178,14 +184,14 @@ class Bridge:
         time.sleep(self.SETTLE)
         # Not if the macro reopened it or stopped meanwhile. A new one may be joining a game.
         if self.inst.pid == pid and self.played() == began and self.outside_game():
-            self.handle(["flatpak", "kill", nightcap.SOBER_ID])
+            self.handle(["flatpak", "kill", sober.APP_ID])
 
     def outside_game(self):
-        return core.roblox_data.on_home_page(self.inst.log.read_text(errors="replace"))
+        return self.inst.program.on_home_page(self.inst.log.read_text(errors="replace"))
 
     def follow_window(self):
-        """Name the game's window for the macro. A game that starts again has a new one."""
-        if not self.inst.pid:
+        """Name Nightcap's window for the macro. A game that starts again has a new one."""
+        if not self.inst.pid or self.inst.runtime != "nightcap":
             return
         try:
             nightcap.show_as_sober(self.inst)
@@ -240,8 +246,10 @@ class Bridge:
                 except (OSError, ValueError):
                     pass  # it gave up, or this was not the stand-in
 
-        for follow in (self.follow_server, self.follow_opening):
-            threading.Thread(target=follow, daemon=True).start()
+        # It cannot change while this runs: that needs the desktop to be stopped.
+        if self.inst.runtime == "nightcap":
+            for follow in (self.follow_server, self.follow_opening):
+                threading.Thread(target=follow, daemon=True).start()
         server.settimeout(0.5)
         before = self.played()
         while self.alive():

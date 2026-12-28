@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Intoxicated: run several isolated Roblox instances side by side.
 
-Each instance is a Nightcap with its own HOME, private network and runtime folder. See nightcap.py.
+Each instance has its own HOME and private network. It runs with Nightcap (nightcap.py), or with
+Sober (sober.py), of which only one can run at a time.
 """
 import argparse
 import fcntl
@@ -20,6 +21,7 @@ import desktop
 import macro_data
 import nightcap
 import roblox_data
+import sober
 from desktop import Error, start_time
 
 MACRO_ID = macro_data.MACRO_ID
@@ -32,6 +34,8 @@ MACRO = ["flatpak", "run", "--nodevice=all", "--device=dri", "--nosocket=wayland
          "--env=LD_LIBRARY_PATH=/app/lib", MACRO_ID]
 # In a desktop's folder: the user stopped the game, so the macro may not simply open it again.
 STOPPED = "stopped-by-user"
+# What an instance can run with. Each keeps a login and settings of its own.
+RUNTIMES = {"nightcap": nightcap, "sober": sober}
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 
 
@@ -52,6 +56,8 @@ DEFAULT_SETTINGS = {
 }
 DEFAULT_META = {
     "colour": "", "notes": "", "cpu_limit": 0, "memory_limit": 0,  # cores, GiB; 0 = no limit
+    "runtime": "",  # one of RUNTIMES; see Instance.runtime for those without a choice
+    "low_resource": False, "saved_graphics": "",  # Sober only
     "separate_desktop": False,  # run on a hidden desktop of its own; see desktop.py
     "start_macro": False,  # with separate_desktop: start Revolution Macro there too
     "desktop_size": "",  # of the separate desktop; "" = the largest
@@ -67,13 +73,23 @@ DEFAULT_META = {
 }
 
 
-def load_json(path, defaults):
+def read_json(path):
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
-        data = {}
-    return {k: data[k] if isinstance(data, dict) and type(data.get(k)) is type(v) else v
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_json(path, defaults):
+    data = read_json(path)
+    return {k: data[k] if type(data.get(k)) is type(v) else v
             for k, v in json.loads(json.dumps(defaults)).items()}
+
+
+def save_json(path, data):
+    """Save data, and keep what is there from another version, which may be used again."""
+    roblox_data.write_atomic(path, json.dumps(read_json(path) | data, indent=2) + "\n")
 
 
 def settings():
@@ -81,8 +97,7 @@ def settings():
 
 
 def update_settings(**changes):
-    roblox_data.write_atomic(root() / "settings.json",
-                            json.dumps(settings() | changes, indent=2) + "\n")
+    save_json(root() / "settings.json", settings() | changes)
 
 
 def boot_id():
@@ -97,7 +112,6 @@ class Instance:
         self.name = name
         self.dir = root() / name
         self.home = self.dir / "home"
-        self.app_data = self.home / nightcap.APP_DATA  # Roblox's settings and the account's name
         self.log = self.dir / "output.log"
         self.pid_file = self.dir / "pid"
         self.meta_file = self.dir / "instance.json"
@@ -127,7 +141,26 @@ class Instance:
         return load_json(self.meta_file, DEFAULT_META)
 
     def update(self, **changes):
-        roblox_data.write_atomic(self.meta_file, json.dumps(self.meta | changes, indent=2) + "\n")
+        save_json(self.meta_file, self.meta | changes)
+
+    @property
+    def runtime(self):
+        chosen = self.meta["runtime"]
+        if chosen in RUNTIMES:
+            return chosen
+        # Not every earlier version saved it. The login is in the program that was set up.
+        return ("sober" if (self.home / sober.SETUP_MARKER).exists()
+                and not (self.home / nightcap.SETUP_MARKER).exists() else "nightcap")
+
+    @property
+    def program(self):
+        """The module that runs it: nightcap or sober."""
+        return RUNTIMES[self.runtime]
+
+    @property
+    def app_data(self):
+        """Where Roblox keeps its settings and the account's name."""
+        return self.home / self.program.APP_DATA
 
     @property
     def fps(self):
@@ -156,14 +189,14 @@ class Instance:
         clean = (meta["stop_requested"]
                  or meta["session_boot"] != boot_id()  # the computer was shut down
                  or not self.ready  # it never got past the first start
-                 or nightcap.ended_well(roblox_data.tail(self.log, 65536)))
+                 or self.program.ended_well(roblox_data.tail(self.log, 65536)))
         self.update(session_open=False, unexpected=not clean, last_ended=int(ended),
                     playtime=meta["playtime"] + int(ended - meta["last_started"]))
         return "clean" if clean else "unexpected"
 
     @property
     def ready(self):
-        return (self.home / nightcap.SETUP_MARKER).exists()
+        return (self.home / self.program.SETUP_MARKER).exists()
 
     @property
     def pid(self):
@@ -182,6 +215,11 @@ def instances():
             if NAME_RE.fullmatch(p.name) and not p.is_symlink() and (p / "home").is_dir()]
 
 
+def default_runtime():
+    """What a new instance runs with."""
+    return "sober" if not nightcap.installed() and sober.installed() else "nightcap"
+
+
 def network_prefix(as_root):
     """Command prefix giving a process its own loopback plus normal internet access.
 
@@ -193,7 +231,7 @@ def network_prefix(as_root):
     return ["pasta", "--config-net", "--quiet", "--no-map-gw",
             "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--",
             *as_root,
-            # pasta maps us to root; map back, or D-Bus and Nightcap reject the user.
+            # pasta maps us to root; map back, or D-Bus, Nightcap and Flatpak reject the user.
             "unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}"]
 
 
@@ -227,18 +265,19 @@ def remove_tree(path):
 def seed(inst, source=None):
     """Copy settings and Roblox's files that inst does not have, from source or the user's own."""
     homes = [source.home, Path.home()] if source else [Path.home()]
-    config = inst.home / nightcap.CONFIG
+    program = inst.program
+    config = inst.home / program.CONFIG
     new_config = not config.exists()
-    for rel in nightcap.SEED:
+    for rel in program.SEED:
         origin = next((home / rel for home in homes if (home / rel).exists()), None)
         if origin and not (inst.home / rel).exists():
             copy_tree(origin, inst.home / rel)
     if new_config and config.exists():
-        nightcap.adapt_config(config)
+        program.adapt_config(config)
     if not inst.meta["pending_fps"] and roblox_data.read_fps(inst.app_data) is None:
         # Roblox's settings file does not exist yet, so this is set at a later start.
         inst.update(pending_fps=30 if inst.meta["macro_mode"] else source.fps if source else
-                    roblox_data.read_fps(Path.home() / nightcap.APP_DATA) or 0)
+                    roblox_data.read_fps(Path.home() / program.APP_DATA) or 0)
 
 
 def create(name, source=None):
@@ -249,10 +288,12 @@ def create(name, source=None):
     origin = Instance(source).require() if source else None
     inst.home.mkdir(parents=True, mode=0o700)
     try:
+        inst.update(runtime=origin.runtime if origin else default_runtime())
         seed(inst, origin)
         if origin:
             meta = origin.meta
             inst.update(**{k: meta[k] for k in ("colour", "cpu_limit", "memory_limit",
+                                                "low_resource", "saved_graphics",
                                                 "separate_desktop", "start_macro",
                                                 "desktop_size", "macro_mode",
                                                 "before_macro_mode")})
@@ -351,12 +392,13 @@ def copy_macro_settings(name, target):
 def check():
     """Return [(name, whether it is there, what it is needed for)]."""
     tools = [*desktop.TOOLS, "vncviewer"]
-    return [("Nightcap", nightcap.installed(), "everything"),
+    return [("Nightcap", nightcap.installed(), "running instances"),
+            ("Sober", sober.installed(), "running one instance with Sober instead"),
             ("pasta", bool(shutil.which("pasta")), "everything"),
             *((tool, bool(shutil.which(tool)), "separate desktops") for tool in tools),
             ("systemd-run", bool(shutil.which("systemd-run")), "limits and usage figures"),
             ("pactl", bool(shutil.which("pactl")), "muting and volume"),
-            ("flatpak", bool(shutil.which("flatpak")), "the macro option"),
+            ("flatpak", bool(shutil.which("flatpak")), "Sober and the macro option"),
             ("Revolution Macro", macro_installed(), "the macro option")]
 
 
@@ -368,9 +410,34 @@ def show_check():
 @contextmanager
 def starting(inst):
     """Hold while starting an instance: the user and Revolution Macro may both try at once."""
-    with open(inst.dir / "starting", "w") as lock:
+    # Shared by all that use Sober, because only one of them may run.
+    path = root() / ".starting-sober" if inst.runtime == "sober" else inst.dir / "starting"
+    with open(path, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def require_free(inst):
+    """Only one Sober can run: with two, one aborts after a few minutes."""
+    if inst.runtime != "sober":
+        return
+    other = next((i.name for i in instances()
+                  if i.name != inst.name and i.runtime == "sober" and i.pid), None)
+    if other or sober.running():
+        raise Error(f"{other + ' already uses' if other else 'You already have'} Sober"
+                    f"{'' if other else ' open'}, and with a second one, one of them crashes after "
+                    f"a few minutes. Close it first, or run {inst.name} with Nightcap")
+
+
+def startable(names):
+    """Split names into (the ones that can start together, the rest)."""
+    taken = any(i.pid and i.runtime == "sober" for i in instances())
+    chosen, skipped = [], []
+    for name in names:
+        uses_sober = Instance(name).runtime == "sober"
+        (skipped if uses_sober and taken else chosen).append(name)
+        taken = taken or uses_sober
+    return chosen, skipped
 
 
 def run(name, uri=None, macro=True):
@@ -384,6 +451,7 @@ def run(name, uri=None, macro=True):
                 uri = roblox_data.clean_link(uri)
             except ValueError as e:
                 raise Error(str(e)) from None
+        require_free(inst)
         with_macro = macro and inst.meta["separate_desktop"] and inst.meta["start_macro"]
         start_game(inst, uri)
     if with_macro:
@@ -399,9 +467,10 @@ def session_started(inst):
 
 
 def start_game(inst, uri):
-    name, command = inst.name, nightcap.command(uri)
+    name, program = inst.name, inst.program
+    command = program.command(inst, uri, sound_id(inst))
     inst.settle()
-    seed(inst)  # Roblox's files may be missing, as in an instance that used to run with Sober
+    seed(inst)  # Roblox's files may be missing, as in one that an earlier version ran with Sober
     if inst.meta["pending_fps"]:
         inst.apply_fps(inst.meta["pending_fps"])
     if inst.meta["macro_mode"]:  # also when the instance was new, without Roblox's settings
@@ -413,8 +482,8 @@ def start_game(inst, uri):
         (desktop.folder(inst) / STOPPED).unlink(missing_ok=True)
         env = desktop.environment(inst, env)
 
-    env = nightcap.environment(inst, env, sound_id(inst))
-    cmd = scope_prefix(inst) + network_prefix(nightcap.runtime_prefix(inst)) + command
+    env = program.environment(inst, env, sound_id(inst))
+    cmd = scope_prefix(inst) + network_prefix(program.root_prefix(inst)) + command
     with open(inst.log, "w") as log:
         proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -426,7 +495,7 @@ def start_game(inst, uri):
         print(f"Started {name}")
         return
     lines = roblox_data.redact(roblox_data.tail(inst.log)).strip().splitlines()
-    raise Error(f"Nightcap did not start: {lines[-1] if lines else 'no error message'}")
+    raise Error(f"{program.NAME} did not start: {lines[-1] if lines else 'no error message'}")
 
 
 def start_many(names, delay, progress, cancelled=lambda name: False):
@@ -472,8 +541,9 @@ def stop(name, by_user=True):
 
 
 def kill_game(pid):
-    # pasta's child is the init of a PID namespace, so killing it ends the whole instance, and
-    # pasta then exits.
+    # Not "flatpak kill" for Sober: pasta adds a PID namespace, so Flatpak records a PID that means
+    # something else on the host. pasta's child is that namespace's init, so killing it ends the
+    # whole instance, and pasta then exits.
     for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
         os.kill(int(child), signal.SIGKILL)
 
@@ -512,19 +582,59 @@ def delete(name, yes=False):
     print(f"Deleted {name}")
 
 
+def set_runtime(name, runtime):
+    """Choose which of RUNTIMES an instance runs with. Each keeps a login of its own."""
+    inst = Instance(name).require()
+    if runtime not in RUNTIMES:
+        raise Error(f"choose {' or '.join(RUNTIMES)}")
+    if inst.runtime == runtime:
+        inst.update(runtime=runtime)
+        return
+    program = RUNTIMES[runtime]
+    if not program.installed():
+        raise Error(f"{program.NAME} is not installed ({program.INSTALL})")
+    inst.require_closed().settle()
+    macro_mode = inst.meta["macro_mode"]
+    if macro_mode:  # it changed the settings of the old one
+        set_macro_mode(name, False)
+    inst.update(runtime=runtime, pending_fps=0, unexpected=False)
+    seed(inst)
+    if macro_mode:
+        set_macro_mode(name, True)
+
+
+def set_low_resource(name, on):
+    """Switch Sober to performance graphics, remembering the old mode so it can come back."""
+    inst = Instance(name).require_stopped()
+    config, key = inst.home / sober.CONFIG, "graphics_optimization_mode"
+    if on == inst.meta["low_resource"]:
+        return
+    if on:
+        old = sober.read_config(config).get(key, "balanced")
+        sober.write_config(config, {key: "performance"})
+        inst.update(low_resource=True, saved_graphics=old)
+    else:
+        sober.write_config(config, {key: inst.meta["saved_graphics"] or "balanced"})
+        inst.update(low_resource=False, saved_graphics="")
+
+
 def set_macro_mode(name, on):
     """Lowest graphics and 30 FPS, for an instance that only a macro looks at."""
     inst = Instance(name).require_closed()
     if on == inst.meta["macro_mode"]:
         return
     if on:
-        before = {"fps": inst.fps,
+        before = {"low": inst.meta["low_resource"], "fps": inst.fps,
                   "quality": roblox_data.read_quality(inst.app_data) or 0}
+        if inst.runtime == "sober":  # Nightcap has no such setting
+            set_low_resource(name, True)
         inst.apply_fps(30)
         roblox_data.write_quality(inst.app_data, 1)
         inst.update(macro_mode=True, before_macro_mode=before)
     else:
         before = inst.meta["before_macro_mode"]
+        if inst.runtime == "sober":
+            set_low_resource(name, before.get("low", False))
         inst.apply_fps(before.get("fps", -1))
         roblox_data.write_quality(inst.app_data, before.get("quality", 0))
         inst.update(macro_mode=False, before_macro_mode={})
@@ -532,7 +642,7 @@ def set_macro_mode(name, on):
 
 def clear_cache(name):
     inst = Instance(name).require_stopped()
-    cache = inst.home / nightcap.CACHE
+    cache = inst.home / inst.program.CACHE
     if cache.is_symlink():
         raise Error(f"{cache} is a link, so it was left alone")
     if cache.exists():
@@ -542,9 +652,10 @@ def clear_cache(name):
 def recopy_files(name):
     """Replace Roblox's program files with the user's own copy. Login and settings are kept."""
     inst = Instance(name).require_stopped()
-    paths = [rel for rel in nightcap.ROBLOX_FILES if (Path.home() / rel).exists()]
+    program = inst.program
+    paths = [rel for rel in program.ROBLOX_FILES if (Path.home() / rel).exists()]
     if not paths:
-        raise Error("Nightcap has no Roblox files to copy. Start it once by itself first")
+        raise Error(f"{program.NAME} has no Roblox files to copy. Start it once by itself first")
     for rel in paths:
         dst = inst.home / rel
         new = dst.with_name(dst.name + ".new")
@@ -676,6 +787,7 @@ def show():
     for i in instances():
         i.settle()
         state = "running" if i.pid else "stopped"
+        state += f", {i.program.NAME}"
         print(f"{i.name}\t{state}{'' if i.ready else ' (setup not finished)'}")
 
 
@@ -687,7 +799,10 @@ def start_all():
             failed.append(name)
             print(f"intoxicated: {name}: {result}", file=sys.stderr)
 
-    start_many([i.name for i in instances() if not i.pid], settings()["launch_delay"], progress)
+    chosen, skipped = startable([i.name for i in instances() if not i.pid])
+    start_many(chosen, settings()["launch_delay"], progress)
+    if skipped:
+        print(f"Not started: {', '.join(skipped)}. Only one Sober can run at a time")
     if failed:
         raise Error(f"could not start: {', '.join(failed)}")
 
@@ -716,7 +831,7 @@ def main(argv=None):
     p = sub.add_parser("report", help="save logs and pictures for looking into a problem")
     p.add_argument("name")
     p.add_argument("folder", nargs="?", default=".")
-    sub.add_parser("start-all", help="start every instance")
+    sub.add_parser("start-all", help="start every instance that can run together")
     sub.add_parser("stop-all", help="stop every running instance")
     for cmd, text in (("rename", "rename a stopped instance"),
                       ("duplicate", "copy an instance's settings, without its login")):
@@ -731,6 +846,9 @@ def main(argv=None):
             p.add_argument("uri", nargs="?", help="optional roblox:// link")
         if cmd == "delete":
             p.add_argument("--yes", action="store_true", help="confirm deletion")
+    p = sub.add_parser("runtime", help="choose what an instance runs with")
+    p.add_argument("name")
+    p.add_argument("runtime", choices=tuple(RUNTIMES), help="Sober is unstable: only one can run")
     p = sub.add_parser("desktop", help="use an instance's separate desktop")
     actions = p.add_subparsers(dest="action", required=True)
     for action, text in (("on", "run the instance on a desktop of its own"),
@@ -750,9 +868,9 @@ def main(argv=None):
          "report": lambda name, folder: print(f"Saved {make_report(name, folder)}"),
          "create": create, "run": run, "stop": stop, "delete": delete,
          "rename": rename, "duplicate": duplicate, "start-all": start_all,
-         "stop-all": stop_all,
+         "stop-all": stop_all, "runtime": set_runtime,
          "desktop": desktop_command}[cmd](**args)
-    except (Error, OSError, subprocess.CalledProcessError) as e:
+    except (Error, sober.ConfigError, OSError, subprocess.CalledProcessError) as e:
         print(f"intoxicated: {e}", file=sys.stderr)
         return 1
     return 0

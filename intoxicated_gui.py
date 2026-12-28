@@ -26,6 +26,7 @@ import macro_data
 import report
 import nightcap
 import roblox_data
+import sober
 from tray import Tray
 
 APP_ID = "org.intoxicated.Intoxicated"
@@ -92,6 +93,7 @@ class Data:
     def __init__(self, inst, busy, previous):
         self.inst, self.name, self.busy = inst, inst.name, busy
         self.pid, self.ready, self.meta = inst.pid, inst.ready, inst.meta
+        self.runtime = inst.runtime
         self.desktop = desktop.running(inst)
         self.macro_open = self.desktop and core.macro_running(inst)
         self.playing = self.desktop and desktop.lock_active(inst)  # Revolution Macro is playing
@@ -478,6 +480,7 @@ class InstancePage(Adw.NavigationPage):
         self.window, self.name, self.inst = window, data.name, data.inst
         self.problem_rows = []
         self.shown_problems = None
+        self.syncing = False  # True while a control is changed by the app, not the user
 
         actions = Gio.SimpleActionGroup()
         menu = Gio.Menu()
@@ -557,6 +560,10 @@ class InstancePage(Adw.NavigationPage):
 
     def build_desktop(self, data):
         self.desktop_group = group = Adw.PreferencesGroup()
+        self.runtime = Adw.ComboRow(
+            title="Run with", model=Gtk.StringList.new([p.NAME for p in core.RUNTIMES.values()]),
+            selected=[*core.RUNTIMES].index(data.runtime))
+        self.runtime.connect("notify::selected", self.change_runtime)
         self.desktop = Adw.SwitchRow(title="Separate desktop", active=data.meta["separate_desktop"])
         self.desktop.connect("notify::active", self.toggle_desktop)
         self.desktop_row = Adw.ActionRow()
@@ -598,7 +605,7 @@ class InstancePage(Adw.NavigationPage):
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
         self.session = Adw.ActionRow(title="Macro session", css_classes=["property"])
-        for row in (self.preview_row, self.desktop, self.macro, self.session,
+        for row in (self.preview_row, self.runtime, self.desktop, self.macro, self.session,
                     self.desktop_row, self.size):
             group.add(row)
         return group
@@ -621,6 +628,9 @@ class InstancePage(Adw.NavigationPage):
 
     def build_settings(self, data):
         self.settings_group = group = Adw.PreferencesGroup(title="Settings")
+        self.sober_rows, self.graphics_row, self.config_error = [], None, ""
+        if data.runtime == "sober":  # Nightcap has a settings window of its own
+            self.build_sober_settings(group)
         self.fps_values = sorted({*roblox_data.FPS_CHOICES, self.inst.fps})  # keep a custom value
         fps = Adw.ComboRow(title="Frame rate limit",
                            subtitle="Roblox's own setting, also in its in-game menu",
@@ -631,11 +641,43 @@ class InstancePage(Adw.NavigationPage):
             lambda: self.inst.apply_fps(self.fps_values[r.get_selected()])))
         self.fps_row = fps
         group.add(fps)
+        self.apply_all = Gtk.Button(
+            label="Apply to All…", valign=Gtk.Align.CENTER, css_classes=["flat"],
+            tooltip_text="Copy these settings to every other instance")
+        self.apply_all.connect("clicked", lambda *_: self.ask_apply_all())
+        group.set_header_suffix(self.apply_all)
         return group
+
+    def build_sober_settings(self, group):
+        try:
+            config = sober.read_config(self.inst.home / sober.CONFIG)
+        except sober.ConfigError as e:
+            config, self.config_error = {}, str(e)
+        for key, title, subtitle, default, choices in sober.SETTINGS:
+            value = config.get(key, default)
+            if choices:
+                values = [c[0] for c in choices]
+                row = Adw.ComboRow(title=title, subtitle=subtitle,
+                                   model=Gtk.StringList.new([c[1] for c in choices]),
+                                   selected=values.index(value) if value in values else 0)
+                row.connect("notify::selected",
+                            lambda r, _, k=key, v=values: self.set_option(k, v[r.get_selected()]))
+            else:
+                row = Adw.SwitchRow(title=title, subtitle=subtitle, active=value is True)
+                row.connect("notify::active", lambda r, _, k=key: self.set_option(k, r.get_active()))
+            if key == "graphics_optimization_mode":
+                self.graphics_row = row
+            self.sober_rows.append(row)
+            group.add(row)
 
     def build_performance(self, data):
         self.performance_group = group = Adw.PreferencesGroup(
             title="Performance", description="Limits apply the next time this instance starts.")
+        self.low = Adw.SwitchRow(title="Low-resource mode", active=data.meta["low_resource"],
+                                 subtitle="Performance graphics, for instances in the background",
+                                 visible=data.runtime == "sober")
+        self.low.connect("notify::active", self.toggle_low)
+        group.add(self.low)
         self.macro_mode = Adw.SwitchRow(
             title="Macro performance mode", active=data.meta["macro_mode"],
             subtitle="Lowest graphics and 30 FPS, the most the macro looks at. "
@@ -702,14 +744,20 @@ class InstancePage(Adw.NavigationPage):
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
         self.update_desktop(data)
-        easy = data.meta["macro_mode"]  # it sets the frame rate itself
+        easy = data.meta["macro_mode"]  # it sets the frame rate and graphics itself
         self.fps_row.set_sensitive(idle and not easy)
+        editable = idle and not self.config_error
+        for row in self.sober_rows:
+            row.set_sensitive(editable and not (row is self.graphics_row and self.low.get_active()))
+        self.low.set_sensitive(editable and not easy)
+        self.apply_all.set_sensitive(not self.config_error)
+        self.apply_all.set_visible(len(self.window.data) > 1)
         self.macro_mode.set_visible(core.macro_installed() or easy)
         self.macro_mode.set_sensitive(idle and not data.desktop)
         self.copy_action.set_enabled((data.inst.home / macro_data.SETTINGS).exists()
                                      and len(self.window.data) > 1)
         self.settings_group.set_description(
-            "" if idle else "Stop this instance to change its settings.")
+            self.config_error or ("" if idle else "Stop this instance to change its settings."))
         self.cache_row.set_sensitive(idle)
         self.copy_row.set_sensitive(idle)
 
@@ -719,7 +767,8 @@ class InstancePage(Adw.NavigationPage):
             self.shown_problems = key
             for row in self.problem_rows:
                 self.problems.remove(row)
-            found = [] if data.pid else roblox_data.problems(roblox_data.tail(self.inst.log))
+            found = [] if data.pid else roblox_data.problems(
+                roblox_data.tail(self.inst.log), self.inst.program.PROBLEMS)
             if not found and data.meta["unexpected"]:
                 found = [("Closed unexpectedly", "The log may say why. If it keeps happening, "
                                                  "clear the cache or re-copy the Roblox files.")]
@@ -741,6 +790,13 @@ class InstancePage(Adw.NavigationPage):
         self.show_preview(self.window.previews.textures.get(self.name))
         on = data.meta["separate_desktop"]
         locked = data.pid or data.busy or data.desktop
+        if not data.busy:  # as below
+            self.runtime.set_selected([*core.RUNTIMES].index(data.runtime))
+        self.runtime.set_sensitive(not locked)
+        self.runtime.set_subtitle("Stop the desktop to change this" if data.desktop
+                                  else "Stop this instance to change this" if data.pid
+                                  else "Unstable. Only one Sober can run at a time"
+                                  if data.runtime == "sober" else "Any number can run together")
         if not data.busy:
             self.desktop.set_active(on)  # undoes a change that could not be saved
         self.desktop.set_sensitive(not locked and (on or not hint))
@@ -778,6 +834,30 @@ class InstancePage(Adw.NavigationPage):
             # Not on the UI thread: it may wait for another desktop that is starting.
             self.window.work(self.name, "Saving…", core.set_separate_desktop, row.get_active())
 
+    def set_option(self, key, value):
+        if self.syncing:
+            return
+
+        def change():
+            self.inst.require_stopped()
+            sober.write_config(self.inst.home / sober.CONFIG, {key: value})
+        self.window.attempt(change)
+
+    def change_runtime(self, row, _):
+        runtime = [*core.RUNTIMES][row.get_selected()]
+        if runtime != self.inst.runtime:
+            # Opens the page again, since its settings are different.
+            self.window.work(self.name, "Saving…", core.set_runtime, runtime, then=self.name)
+
+    def toggle_low(self, row, _):
+        self.window.attempt(lambda: core.set_low_resource(self.name, row.get_active()))
+        key, _, _, default, choices = sober.SETTINGS[0]
+        values = [c[0] for c in choices]
+        value = sober.read_config(self.inst.home / sober.CONFIG).get(key, default)
+        self.syncing = True
+        self.graphics_row.set_selected(values.index(value) if value in values else 0)
+        self.syncing = False
+
     def toggle_macro_mode(self, row, _):
         if row.get_active() != self.inst.meta["macro_mode"]:
             # Opens the page again, since this changes other settings on it.
@@ -790,6 +870,37 @@ class InstancePage(Adw.NavigationPage):
                             "Clear", lambda: self.window.work(
                                 self.name, "Clearing cache…", core.clear_cache,
                                 message="Cache cleared"))
+
+    def ask_apply_all(self):
+        uses_sober = self.inst.runtime == "sober"
+
+        def apply():
+            try:
+                config = sober.read_config(self.inst.home / sober.CONFIG) if uses_sober else {}
+            except sober.ConfigError as e:
+                self.window.show_error(e)
+                return
+            skipped = []
+            for inst in core.instances():
+                if inst.name == self.name:
+                    continue
+                changes = {s[0]: config.get(s[0], s[3]) for s in sober.SETTINGS}
+                if inst.meta["low_resource"]:
+                    del changes["graphics_optimization_mode"]
+                try:
+                    inst.require_stopped()
+                    if uses_sober and inst.runtime == "sober":
+                        sober.write_config(inst.home / sober.CONFIG, changes)
+                    inst.apply_fps(self.inst.fps)
+                except (core.Error, sober.ConfigError, OSError):
+                    skipped.append(inst.name)
+            self.window.toast(f"Not changed: {', '.join(skipped)}. Stop them and try again" if skipped
+                              else "Settings applied to all instances")
+        self.window.confirm(
+            "Apply to all instances?",
+            f"Every other instance will use {self.name}'s frame rate limit"
+            + (", and those with Sober its Sober settings too. Low-resource graphics are left alone."
+               if uses_sober else ".") + " Running instances are not changed.", "Apply", apply)
 
 
 class PreviewPage(Adw.NavigationPage):
@@ -935,7 +1046,7 @@ class Window(Adw.ApplicationWindow):
         self.group.set_factory(short)
         self.group.connect("notify::selected", lambda *_: self.filter_cards())
         self.start_all = Gtk.Button(label="Start All")
-        self.start_all.connect("clicked", lambda *_: self.start_many(self.shown()))
+        self.start_all.connect("clicked", lambda *_: self.start_together(self.shown()))
         self.stop_all = Gtk.Button(label="Stop All")
         self.stop_all.connect("clicked", lambda *_: self.stop_many(self.shown()))
         spacer = Gtk.Box(hexpand=True)
@@ -976,7 +1087,7 @@ class Window(Adw.ApplicationWindow):
         self.selection_buttons = []
         for label, callback in (
                 ("Save as Group…", self.ask_group), ("Stop", lambda: self.finish_selection(self.stop_many)),
-                ("Start", lambda: self.finish_selection(self.start_many))):
+                ("Start", lambda: self.finish_selection(self.start_together))):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda _, c=callback: c())
             actions.pack_end(button)
@@ -1322,7 +1433,7 @@ class Window(Adw.ApplicationWindow):
     def attempt(self, func):
         try:
             func()
-        except (core.Error, OSError) as e:
+        except (core.Error, sober.ConfigError, OSError) as e:
             self.show_error(e)
         self.refresh()
 
@@ -1372,6 +1483,14 @@ class Window(Adw.ApplicationWindow):
             self.work(name, "Stopping…", core.stop)
         elif data:
             self.start_many([name])
+
+    def start_together(self, names):
+        """Start as many of these as can run together, and tell which ones could not."""
+        chosen, skipped = core.startable([n for n in names if n in self.data
+                                          and not self.data[n].pid and n not in self.busy])
+        if skipped:
+            self.toast(f"Not started: {', '.join(skipped)}. Only one Sober can run at a time")
+        self.start_many(chosen)
 
     def start_many(self, names):
         names = [n for n in names if n in self.data and not self.data[n].pid and n not in self.busy]
@@ -1477,7 +1596,8 @@ class Window(Adw.ApplicationWindow):
     def ask_create(self):
         names = list(self.data)
         source = Adw.ComboRow(title="Copy settings from",
-                              model=Gtk.StringList.new(["Nightcap", *names]))
+                              model=Gtk.StringList.new(
+                                  [core.RUNTIMES[core.default_runtime()].NAME, *names]))
         picker = ColourPicker("")
 
         def create(name):
@@ -1561,12 +1681,13 @@ class Window(Adw.ApplicationWindow):
                 ("media-playback-start-symbolic", "Press Play and log in",
                  "The login is remembered for that instance only"),
                 ("view-grid-symbolic", "Start the others", "They all run side by side"))]))
-        page.add(group("Account Risk", [], "Nightcap does not support multiple instances, because "
-                       "Roblox acts against them. Accounts used this way may be moderated. "
-                       "Intoxicated is not affiliated with Nightcap or Roblox."))
+        page.add(group("Account Risk", [], "Nightcap and Sober do not support multiple instances, "
+                       "because Roblox acts against them. Accounts used this way may be moderated. "
+                       "Intoxicated is not affiliated with Nightcap, Sober or Roblox."))
         page.add(group("Needed Programs", [
             dependency_row("Nightcap", "" if nightcap.installed() else "yay -S nightcap-bin"
                            if shutil.which("pacman") else "Get it from github.com/CoderDayton/nightcap"),
+            dependency_row("Sober (optional, unstable)", "" if sober.installed() else sober.INSTALL),
             dependency_row("pasta", "" if shutil.which("pasta") else install_hint("passt")),
             dependency_row("Separate desktops (optional)", desktop_hint()),
             dependency_row("Muting and volume (optional)",
@@ -1804,7 +1925,7 @@ class App(Adw.Application):
                     items.append((f"Stop {d.name}'s Desktop…",
                                   lambda n=d.name: self.ask_stop_desktop(n)))
             if window.data:
-                items += [(None, None), ("Start All", lambda: window.start_many(list(window.data))),
+                items += [(None, None), ("Start All", lambda: window.start_together(list(window.data))),
                           ("Stop All", lambda: window.stop_many(list(window.data)))]
             self.tray.set_items(items + [(None, None), ("Quit", self.leave)])
 
@@ -1854,9 +1975,9 @@ class App(Adw.Application):
     def show_about(self, *_):
         Adw.AboutDialog(
             application_name="Intoxicated", application_icon=APP_ID,
-            comments="Runs several Roblox instances side by side.\n\nNot affiliated with Nightcap or "
-                     "Roblox. Nightcap does not support multiple instances, and accounts used "
-                     "this way may be moderated.").present(self.window())
+            comments="Runs several Roblox instances side by side.\n\nNot affiliated with Nightcap, "
+                     "Sober or Roblox. Neither program supports multiple instances, and accounts "
+                     "used this way may be moderated.").present(self.window())
 
 
 if __name__ == "__main__":

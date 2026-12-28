@@ -102,15 +102,6 @@ SECRETS = (
     (re.compile(r"(?<![\w/.])[A-Za-z0-9+_\-]{40,}={0,2}"), "<hidden>"),
 )
 
-PROBLEMS = (
-    ("already running for this user", "Another Nightcap was detected",
-     "Stop this instance and start it again from Intoxicated."),
-    ("Could not resolve hostname", "Nightcap could not go online",
-     "Check your internet connection, then start it again."),
-    ("No space left on device", "Your disk is full", "Free some space, then start it again."),
-)
-
-
 def redact(text):
     for pattern, replacement in SECRETS:
         text = pattern.sub(replacement, text)
@@ -129,18 +120,14 @@ def tail(path, size=512 * 1024):
     return data.partition("\n")[2] if start else data
 
 
-def problems(text):
-    """Known problems in a log, as unique (title, advice) pairs."""
+def problems(text, known):
+    """Known problems in a log, as unique (title, advice) pairs. known is a program's PROBLEMS."""
+    known += (("No space left on device", "Your disk is full",
+               "Free some space, then start it again."),)
     # Roblox's own chatter is prefixed and may quote anything, so skip it.
-    own = "\n".join(line for line in text.splitlines() if not line.startswith("[I/Roblox]"))
-    return list(dict.fromkeys((title, advice) for needle, title, advice in PROBLEMS if needle in own))
-
-
-def on_home_page(text):
-    """Return whether a log ends on Roblox's home page. False if that is not certain."""
-    pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
-                       r"(launchUGCGame|returnToLuaApp): ", text, re.M)
-    return bool(pages) and pages[-1] == "returnToLuaApp"
+    own = "\n".join(line for line in text.splitlines()
+                    if not line.startswith("[I/Roblox]") and " Roblox: " not in line)
+    return list(dict.fromkeys((title, advice) for needle, title, advice in known if needle in own))
 
 
 # --- links ---

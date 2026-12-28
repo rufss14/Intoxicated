@@ -17,6 +17,7 @@ import intoxicated as app
 import macro_bridge
 import macro_data
 import nightcap
+import sober
 import report
 import side_screen
 import roblox_data as data
@@ -38,6 +39,12 @@ class Tests(unittest.TestCase):
         p = mock.patch.object(nightcap, "command", return_value=["mocktail"])  # maybe not installed
         self.command = p.start()
         self.addCleanup(p.stop)
+        # What is installed or open on this computer must not matter.
+        for module, name, value in ((nightcap, "installed", True), (sober, "installed", True),
+                                    (sober, "running", False)):
+            p = mock.patch.object(module, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
 
     def mark_running(self, inst):
         inst.pid_file.write_text(f"{os.getpid()} {app.start_time(os.getpid())}")
@@ -59,9 +66,17 @@ class Tests(unittest.TestCase):
         app.delete("alt", yes=True)
         self.assertFalse(inst.dir.exists())
 
-    def make(self, name):
+    def make(self, name, runtime="nightcap"):
         app.create(name)
+        app.set_runtime(name, runtime)
         return app.Instance(name)
+
+    def make_sober(self, name, config="{}"):
+        inst = self.make(name, "sober")
+        path = inst.home / sober.CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(config)
+        return inst
 
     def start(self, name, link=None):
         """Start an instance without starting anything. Returns its command and environment."""
@@ -76,7 +91,7 @@ class Tests(unittest.TestCase):
         return popen.call_args.args[0], popen.call_args.kwargs["env"]
 
     def finish_session(self, inst, log, **meta):
-        marker = inst.home / nightcap.SETUP_MARKER
+        marker = inst.home / inst.program.SETUP_MARKER
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
         inst.log.write_text(log)
@@ -115,19 +130,16 @@ class Tests(unittest.TestCase):
         self.assertEqual((new.meta["colour"], new.meta["notes"]), ("red", ""))
         self.assertFalse((new.home / nightcap.DATA / "auth").exists() or new.app_data.exists())
 
-    def test_instance_from_sober_moves_to_nightcap(self):
+    def test_instance_without_robloxs_files_gets_them(self):
         inst = self.make("old")
-        cookies = inst.home / ".var/app/org.vinegarhq.Sober/data/sober/cookies"
-        cookies.parent.mkdir(parents=True)
-        cookies.write_text("secret")
-        inst.meta_file.write_text('{"runtime": "sober", "low_resource": true, "macro_mode": true}')
+        inst.meta_file.write_text('{"runtime": "waydroid", "macro_mode": true}')
         own = self.home / nightcap.DATA
         (own / "payloads/1").mkdir(parents=True)
         (own / "current.json").write_text("{}")
         self.assertFalse(inst.ready)
         self.start("old")
         self.assertTrue((inst.home / nightcap.DATA / "payloads/1").is_dir())
-        self.assertEqual((cookies.read_text(), inst.fps), ("secret", 30))
+        self.assertEqual(inst.fps, 30)
         inst.pid_file.unlink()
         inst.app_data.mkdir(parents=True)
         path = inst.app_data / data.FPS_FILE
@@ -344,25 +356,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ["alt", str(os.getuid())], result.stderr)
 
     def test_bridge_understands_only_what_the_macro_needs(self):
-        sober, link = nightcap.SOBER_ID, "roblox://placeId=1&gameInstanceId=a-b"
+        app_id, link = sober.APP_ID, "roblox://placeId=1&gameInstanceId=a-b"
         host = ["--host", "--directory=/x", "--clear-env", "--env=PATH=/evil"]
         for args, pid, expected in (
-                (["flatpak", "run", sober], None, ("open", None)),
-                (["flatpak", "run", "--socket=x11", sober, link], None, ("open", link)),
-                (["flatpak", "kill", sober], 7, ("close", None)),
+                (["flatpak", "run", app_id], None, ("open", None)),
+                (["flatpak", "run", "--socket=x11", app_id, link], None, ("open", link)),
+                (["flatpak", "kill", app_id], 7, ("close", None)),
                 (["kill", "-TERM", "7"], 7, ("close", None)),
                 (["flatpak", "ps", "--columns=application,pid,child-pid"], 7,
-                 ("answer", (0, f"{sober}\t7\t7\n"))),
+                 ("answer", (0, f"{app_id}\t7\t7\n"))),
                 (["flatpak", "ps", "--columns=application,pid,child-pid"], None,
                  ("answer", (0, ""))),
                 (["pgrep", "-u", "1000", "-x", "sober"], 7, ("answer", (0, "7\n"))),
                 (["pgrep", "-u", "1000", "-x", "sober"], None, ("answer", (1, "")))):
             self.assertEqual(macro_bridge.understand(host + args, pid), expected)
         for args in ([], ["flatpak", "run", "org.example.Other"], ["flatpak", "kill", "other"],
-                     ["flatpak", "run", "--command=sh", "org.example.Other", sober],
-                     ["flatpak", "run", sober, link, "more"], ["kill", "-TERM", "8"],
+                     ["flatpak", "run", "--command=sh", "org.example.Other", app_id],
+                     ["flatpak", "run", app_id, link, "more"], ["kill", "-TERM", "8"],
                      ["kill", "-0", "7"], ["sh", "-c", "touch /tmp/x"], ["hyprctl", "dispatch"],
-                     ["flatpak", "override", sober]):
+                     ["flatpak", "override", app_id]):
             self.assertEqual(macro_bridge.understand(host + args, 7), ("answer", (1, "")))
 
     def test_bridge_opens_only_the_macros_website_in_the_browser(self):
@@ -409,7 +421,7 @@ class Tests(unittest.TestCase):
             return asking
 
         answers, a, b = [], "roblox://placeId=1", "roblox://placeId=2"
-        opening = ["flatpak", "run", nightcap.SOBER_ID]
+        opening = ["flatpak", "run", sober.APP_ID]
         with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop)):
             first = ask(*opening, a)
             ask(*opening, a)  # repeated while the window is still opening
@@ -417,7 +429,7 @@ class Tests(unittest.TestCase):
             self.assertTrue(first.is_alive())
             ask(*opening, b)
             self.assertEqual(calls[1:], [("stop", "alt", False), ("run", "alt", b, False)])
-            self.assertEqual(bridge.handle(["flatpak", "kill", nightcap.SOBER_ID]), (0, ""))
+            self.assertEqual(bridge.handle(["flatpak", "kill", sober.APP_ID]), (0, ""))
             first.join(1)
             self.assertFalse(first.is_alive())
             calls.clear()
@@ -569,6 +581,21 @@ class Tests(unittest.TestCase):
         self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (240, 10))
         self.assertFalse(inst.meta["macro_mode"])
 
+    def test_changing_the_program_keeps_macro_mode_right(self):
+        xml = '<int name="FramerateCap">{}</int><token name="SavedQualityLevel">10</token>'
+        inst = self.make_sober("alt", '{"graphics_optimization_mode": "quality"}')
+        path = inst.app_data / data.FPS_FILE
+        path.parent.mkdir(parents=True)
+        path.write_text(xml.format(144))
+        app.set_macro_mode("alt", True)
+        self.assertTrue(inst.meta["low_resource"])
+        app.set_runtime("alt", "nightcap")
+        self.assertEqual(path.read_text(), xml.format(144))  # Sober's settings are back
+        self.assertEqual(sober.read_config(inst.home / sober.CONFIG)["graphics_optimization_mode"],
+                         "quality")
+        self.assertEqual((inst.meta["macro_mode"], inst.meta["low_resource"], inst.fps),
+                         (True, False, 30))
+
     def test_lock_follows_the_log(self):
         for text, before, expected in (("", True, True), ("", False, False), ("Go", False, True),
                                        ("Go x End", True, False), ("Go End Go", False, True)):
@@ -677,6 +704,174 @@ class Tests(unittest.TestCase):
         plain = "info: vulkan: create swapchain with w 912 h 998"
         self.assertEqual(data.redact(plain), plain)
 
+    def test_sober_seed_has_no_login(self):
+        own = self.home / sober.DATA / "data/sober"
+        (own / "packages").mkdir(parents=True)
+        (own / "packages/x.apk").write_text("apk")
+        (own / "cookies").write_text("secret")
+        config = self.home / sober.CONFIG
+        config.parent.mkdir(parents=True)
+        config.write_text('// mine\n{"use_opengl": true, "use_libsecret": true}')
+        inst = self.make("alt", "sober")
+        app.duplicate("alt", "copy")
+        for home in (inst.home, app.Instance("copy").home):
+            self.assertTrue((home / sober.DATA / "data/sober/packages/x.apk").exists())
+            self.assertFalse((home / sober.DATA / "data/sober/cookies").exists())
+            self.assertEqual(sober.read_config(home / sober.CONFIG),
+                             {"use_opengl": True, "use_libsecret": False})
+        self.assertIn('"use_libsecret": true', config.read_text())
+
+    def test_sober_config_keeps_comments_and_unknown_keys(self):
+        inst = self.make_sober("alt", '// hello\n// http://x\n{"fflags": {"A": 1}, "new": 2}')
+        path = inst.home / sober.CONFIG
+        sober.write_config(path, {"use_opengl": True})
+        self.assertTrue(path.read_text().startswith("// hello\n// http://x\n{"))
+        self.assertEqual(sober.read_config(path), {"fflags": {"A": 1}, "new": 2, "use_opengl": True})
+        with self.assertRaises(sober.ConfigError):
+            sober.write_config(path, {"fflags": {}})
+        path.write_text("{broken")
+        with self.assertRaises(sober.ConfigError):
+            sober.write_config(path, {"use_opengl": False})
+        self.assertEqual(path.read_text(), "{broken")
+
+    def test_low_resource_restores_graphics(self):
+        inst = self.make_sober("alt", '{"graphics_optimization_mode": "quality"}')
+        read = lambda: sober.read_config(inst.home / sober.CONFIG)["graphics_optimization_mode"]
+        app.set_low_resource("alt", True)
+        app.set_low_resource("alt", True)
+        self.assertEqual(read(), "performance")
+        app.set_low_resource("alt", False)
+        self.assertEqual(read(), "quality")
+
+    def test_sober_command_and_environment(self):
+        inst, runtime = self.make("alt", "sober"), os.environ["XDG_RUNTIME_DIR"]
+        self.open_desktop(inst)
+        for on in (False, True):
+            inst.update(separate_desktop=on)
+            cmd, env = self.start("alt", "roblox://placeId=1")
+            self.assertEqual(cmd[-3:], [sober.APP_ID, "--", "roblox://placeId=1"])
+            self.assertEqual("--nosocket=wayland" in cmd, on)
+            self.assertEqual(env.get("DISPLAY") == ":99", on)
+            self.assertIn(f"--env=PULSE_PROP=application.id={app.sound_id(inst)}", cmd)
+            hidden = cmd.index(f"{runtime}/.flatpak/{sober.APP_ID}")
+            self.assertEqual(cmd[hidden + 1], f"{runtime}/app/{sober.APP_ID}")
+            self.assertLess(hidden, cmd.index("--user"))  # still root
+            inst.pid_file.unlink()
+        with mock.patch.dict(os.environ):
+            del os.environ["XDG_RUNTIME_DIR"]
+            self.assertEqual(sober.root_prefix(inst), [])
+
+    def test_folders_that_sobers_share_are_empty_inside_and_kept_outside(self):
+        root = ["unshare", "--user", "--map-root-user"]
+        if subprocess.run([*root, "--mount", "true"], capture_output=True).returncode:
+            self.skipTest("user namespaces are not allowed here")
+        prefix = sober.root_prefix(None)
+        folders = [Path(p) for p in prefix[-3:-1]]
+        folders[0].mkdir(parents=True)  # the other one does not exist yet
+        (folders[0] / "other").touch()
+        script = 'ls -A "$1" "$2"; touch "$1/mine" "$2/mine"'
+        done = subprocess.run([*root, *prefix, "sh", "-c", script, "x", *folders],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn("other", done.stdout)
+        self.assertEqual([[f.name for f in folder.iterdir()] for folder in folders],
+                         [["other"], []])
+
+    def test_sober_log(self):
+        home = 'info: app_interface$json: {"place_id":"0","type":"game_loaded"}\n'
+        game = home.replace('"0"', '"123"')
+        joining = "info: Roblox: 1,2 [FLog::SingleSurfaceApp] launchUGCGame: (stage:LuaApp).\n"
+        for text, expected in ((home, True), (game + home, True), (home + game, False),
+                               (home + joining, False), ("", False),
+                               (f"info: Roblox: chat {home}", False)):
+            self.assertEqual(sober.on_home_page(text), expected, text)
+        inst = self.make("alt", "sober")
+        self.assertEqual(self.finish_session(inst, "clean_exit_success"), "clean")
+        self.assertEqual(self.finish_session(inst, "boom"), "unexpected")
+
+    def test_problems_come_from_the_program_not_from_the_game(self):
+        for program, line in ((nightcap, "Could not resolve hostname"),
+                              (sober, "Failed to fetch remote manifest")):
+            self.assertEqual(data.problems(line, program.PROBLEMS)[0][0],
+                             f"{program.NAME} could not go online")
+            self.assertEqual(data.problems("No space left on device", program.PROBLEMS)[0][0],
+                             "Your disk is full")
+            for chat in ("[I/Roblox] ", "info: Roblox: "):
+                self.assertEqual(data.problems(chat + line, program.PROBLEMS), [])
+
+    def test_only_one_sober_can_run(self):
+        a, b = self.make("a", "sober"), self.make("b", "sober")
+        c, d = self.make("c"), self.make("d")
+        self.assertEqual(app.startable(["a", "b", "c", "d"]), (["a", "c", "d"], ["b"]))
+        self.mark_running(a)
+        self.assertEqual(app.startable(["b", "c", "d"]), (["c", "d"], ["b"]))
+        with self.assertRaisesRegex(app.Error, "a already uses Sober.* run b with Nightcap"):
+            app.run("b")
+        self.mark_running(c)
+        for inst in (c, d):
+            app.require_free(inst)
+        a.pid_file.unlink()
+        app.require_free(b)
+        with (mock.patch.object(sober, "running", return_value=True),  # the user's own Sober
+              self.assertRaisesRegex(app.Error, "already have Sober open")):
+            app.run("b")
+
+    def test_instances_without_a_choice_run_what_they_are_set_up_with(self):
+        inst = self.make("alt")
+
+        def set_up(program, done):
+            marker = inst.home / program.SETUP_MARKER
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch() if done else marker.unlink(missing_ok=True)
+
+        for saved in ("{}", '{"runtime": ""}', '{"runtime": "waydroid"}'):
+            inst.meta_file.write_text(saved)
+            for has_sober, has_nightcap, expected in (
+                    (False, False, "nightcap"), (True, False, "sober"), (True, True, "nightcap")):
+                set_up(sober, has_sober)
+                set_up(nightcap, has_nightcap)
+                self.assertEqual(inst.runtime, expected, (saved, has_sober, has_nightcap))
+        inst.meta_file.write_text('{"runtime": "sober"}')  # a choice stays
+        self.assertEqual(inst.runtime, "sober")
+        app.duplicate("alt", "copy")
+        self.assertEqual(app.Instance("copy").meta["runtime"], "sober")
+
+    def test_new_instances_use_nightcap_if_it_is_there(self):
+        app.create("a")
+        self.assertEqual(app.Instance("a").meta["runtime"], "nightcap")
+        with mock.patch.object(nightcap, "installed", return_value=False):
+            app.create("b")
+            self.assertEqual(app.Instance("b").meta["runtime"], "sober")
+            with self.assertRaisesRegex(app.Error, "Nightcap is not installed"):
+                app.set_runtime("b", "nightcap")
+        self.assertEqual(app.Instance("b").runtime, "sober")
+
+    def test_changing_the_program_keeps_both_logins(self):
+        inst, files = self.make("alt"), []
+        for path in (nightcap.DATA / "auth/x", sober.DATA / "data/sober/cookies"):
+            files.append(inst.home / path)
+            files[-1].parent.mkdir(parents=True, exist_ok=True)
+            files[-1].write_text("secret")
+        self.open_desktop(inst)
+        with self.assertRaisesRegex(app.Error, "desktop is running"):
+            app.set_runtime("alt", "sober")
+        desktop.save_state(inst, {})
+        for runtime in ("sober", "nightcap"):
+            app.set_runtime("alt", runtime)
+            self.assertEqual(inst.runtime, runtime)
+        self.assertEqual([f.read_text() for f in files], ["secret", "secret"])
+
+    def test_keys_of_another_version_are_kept(self):
+        inst = self.make("alt")
+        for path in (inst.meta_file, app.root() / "settings.json"):
+            path.write_text('{"from_another_version": [1], "notes": "old"}')
+        inst.update(notes="new")
+        app.update_settings(launch_delay=9)
+        for path in (inst.meta_file, app.root() / "settings.json"):
+            self.assertEqual(app.read_json(path)["from_another_version"], [1])
+        self.assertEqual((inst.meta["notes"], app.settings()["launch_delay"]), ("new", 9))
+        self.assertNotIn("from_another_version", inst.meta)
+
     def test_nightcap_seed_has_no_login_and_can_be_deleted(self):
         own = self.home / nightcap.DATA
         (own / "auth").mkdir(parents=True)
@@ -754,7 +949,7 @@ class Tests(unittest.TestCase):
         home, game = line.format("returnToLuaApp"), line.format("launchUGCGame")
         for text, expected in ((home, True), (home + game, False), (home + game + home, True),
                                (home.replace("returnToLuaApp", "pauseLuaApp"), False)):
-            self.assertEqual(data.on_home_page(text), expected, text)
+            self.assertEqual(nightcap.on_home_page(text), expected, text)
         window, end = "  [window] Creating 1x1 window...\n", "[diagnostic] native runtime exit_status={}\n"
         for text, expected in ((window + end.format(0), True), (window + end.format(1), False),
                                (window + end.format(0) + window, False), ("", False)):
@@ -797,6 +992,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(next(joins), second)
         alive.return_value = False
         self.assertEqual(list(joins), [])
+
+    def test_bridge_leaves_what_sober_does_itself(self):
+        inst = self.make("alt", "sober")
+        bridge = macro_bridge.Bridge(inst)
+        self.mark_running(inst)
+        with (mock.patch.object(nightcap, "show_as_sober") as show,
+              mock.patch.object(nightcap, "share_server") as share):
+            bridge.follow_window()
+            bridge.forget_server()
+        show.assert_not_called()
+        share.assert_not_called()
 
     def test_bridge_names_nightcaps_window(self):
         inst = self.make("cap")

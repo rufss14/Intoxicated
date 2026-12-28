@@ -13,6 +13,7 @@ from pathlib import Path
 import desktop
 import macro_data
 import roblox_data
+import sober
 
 PACKAGES = ("sway", "xorg-xwayland", "openbox", "wayvnc", "neatvnc", "tigervnc", "passt", "gtk4",
             "libadwaita", "mesa", "flatpak", "nightcap-bin", "nightcap-git")
@@ -67,6 +68,7 @@ def summary(inst):
              f"Session: {os.environ.get('XDG_CURRENT_DESKTOP', '')}", f"Settings: {kept}",
              f"Game running: {bool(inst.pid)}. Desktop running: {desktop.running(inst)}. "
              f"Macro playing: {desktop.lock_active(inst)}. Size: {state.get('size')}"]
+    lines.append(output("flatpak", "info", sober.APP_ID))
     lines.append(output("flatpak", "info", macro_data.MACRO_ID))
     lines.append(output("pacman", "-Q", *PACKAGES))
     lines.append(output("free", "-m"))

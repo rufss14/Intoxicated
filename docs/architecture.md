@@ -29,6 +29,16 @@ patches it or reads its memory. Keep it that way.
 - **For the macro.** `show_as_sober()` renames the window twice a second at most, as a restart makes a new
   one. `joins()` reads the current server from `output.log`, and `share_server()` writes it as Sober would.
 
+- **XInput2 is off** on separate desktops (`SDL_VIDEO_X11_XINPUT2=0`). SDL 3.4 follows only the last main
+  pointer in X's list, and ours for the macro's screen comes last. The game then saw no movement of the
+  main pointer, which the macro uses, and each click twice. Without XInput2, SDL cannot lock the pointer, so
+  shift lock and first person stop turning at the edge of the screen. Dragging with the right button works.
+- **A mouse from the start.** Each game takes the player for a touch one until a mouse or key is used in
+  it. Bee Swarm Simulator then turns on a thumbstick that does not exist, its startup script fails
+  (`Thumbstick:35: attempt to index nil with 'Visible'`) and "Loading..." stays. That script runs about two
+  seconds after `launchUGCGame` appears in the log. The macro's bridge waits for that line, and
+  `show_mouse()` then moves the pointer by one pixel for 20 seconds. Waydroid needed the same.
+
 ### Instances from earlier versions
 
 Intoxicated used to run Sober and Waydroid too. Such an instance has no Nightcap files, so

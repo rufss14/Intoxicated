@@ -760,6 +760,32 @@ class Tests(unittest.TestCase):
                                (window + end.format(0) + window, False), ("", False)):
             self.assertEqual(nightcap.ended_well(text), expected, text)
 
+    def test_game_follows_the_macros_pointer(self):
+        inst = self.make("alt")
+        self.assertNotIn("SDL_VIDEO_X11_XINPUT2", nightcap.environment(inst, {}, "x"))
+        inst.update(separate_desktop=True)
+        self.assertEqual(nightcap.environment(inst, {}, "x")["SDL_VIDEO_X11_XINPUT2"], "0")
+
+    def test_games_see_a_mouse_only_while_they_join(self):
+        inst = self.make("alt")
+        page = "[I/Roblox] 1Z,2,3,6 [FLog::SingleSurfaceApp] {}: (stage:LuaApp).\n"
+        inst.log.write_text(page.format("returnToLuaApp") + page.format("setStage"))
+        bridge = macro_bridge.Bridge(inst)
+        with (mock.patch.object(bridge, "alive", side_effect=[True, False]),
+              mock.patch.object(nightcap, "show_mouse") as show):
+            bridge.follow_opening()
+        show.assert_not_called()
+        inst.log.write_text(page.format("launchUGCGame"))
+        with (mock.patch.object(bridge, "alive", side_effect=[True, True, False]),
+              mock.patch.object(nightcap, "show_mouse", side_effect=app.Error("gone")) as show):
+            bridge.follow_opening()  # an error must not end it, or later games get no mouse
+        show.assert_called_once_with(inst)
+        with mock.patch.object(desktop, "execute") as execute:
+            nightcap.show_mouse(inst, seconds=1)
+        cmd = execute.call_args.args[1]
+        self.assertEqual(cmd[:4], ["xdotool", "mousemove", "960", "540"])
+        self.assertEqual((cmd.count("1"), cmd.count("-1")), (5, 5))  # ends where it began
+
     def test_macro_learns_the_server_of_nightcaps_game(self):
         log, alive = self.home / "log", mock.Mock(return_value=True)
         first, second = (f"2026-12-28T19:38:47.027Z,44.0,8866b6c0,6 [FLog::Output] ! Joining game "

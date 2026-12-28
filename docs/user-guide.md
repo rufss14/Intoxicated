@@ -192,6 +192,7 @@ share it. The file on disk, `output.log`, is not filtered.
 |---|---|
 | "Nightcap is already running" | Start every instance from Intoxicated. If it still appears, Nightcap's check may have changed; see [Architecture](architecture.md#nightcap) |
 | "pasta is not installed" | Install the `passt` package |
+| Bee Swarm Simulator stays on "Loading..." | It saw no mouse while it loaded. Join again and keep moving the mouse until the game shows. With Revolution Macro, Intoxicated does this itself |
 | Nightcap did not start | Read the message, then the instance's log |
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |

@@ -19,6 +19,7 @@ PROGRAM = "mocktail"  # Nightcap kept the name of the project it comes from
 PACKAGE = "nightcap-bin"
 SOBER_ID = "org.vinegarhq.Sober"  # the only program that Revolution Macro looks for
 JOIN = re.compile(r"[\w:.,-]+ \[FLog::Output\] ! Joining game '[0-9a-f-]{36}' place \d+ at [\d.]+")
+OPENING = re.compile(r"\S+ \[FLog::SingleSurfaceApp\] launchUGCGame: .*")  # 0.5 s before JOIN
 DATA, CACHE = Path(".local/share/mocktail"), Path(".cache/mocktail")
 CONFIG = Path(".config/mocktail/config.yaml")
 APP_DATA = DATA / "android/data/files/appData"
@@ -108,7 +109,9 @@ def environment(inst, env, sound_id):
     if inst.meta["separate_desktop"]:
         # Without the session bus, or its tray icon and dialogs open on the user's own desktop.
         env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-        return env | {"SDL_VIDEODRIVER": "x11"}
+        # With XInput2, SDL follows the last main pointer it finds. That is the user's own on the
+        # macro's screen, so the game saw no movement of the other one, and each click twice.
+        return env | {"SDL_VIDEODRIVER": "x11", "SDL_VIDEO_X11_XINPUT2": "0"}
     return env | {"SDL_VIDEODRIVER": "wayland,x11"}
 
 
@@ -134,8 +137,25 @@ def show_as_sober(inst):
                 "--name", "Sober", window)
 
 
-def joins(log, alive, pause=1):
-    """Yield Roblox's log line for each server it joins, starting with the current one."""
+def show_mouse(inst, seconds=20):
+    """Move the pointer to and fro by one pixel while a game is joining. Does not wait for it.
+
+    Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
+    Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
+    fails, and it says "Loading..." for good. Only for joining: this must not become an anti-AFK.
+    """
+    width, height = desktop.main_size(inst)
+    nudge = ["mousemove_relative", "1", "0", "sleep", "0.1",
+             "mousemove_relative", "--", "-1", "0", "sleep", "0.1"]
+    desktop.execute(inst, ["xdotool", "mousemove", str(width // 2), str(height // 2),
+                           *nudge * (seconds * 5)], os.environ)
+
+
+def joins(log, alive, pause=1, pattern=JOIN):
+    """Yield Roblox's log line for each server it joins, starting with the current one.
+
+    With OPENING as the pattern, that is the line from just before it joins.
+    """
     position = 0
     while alive():
         try:
@@ -149,7 +169,7 @@ def joins(log, alive, pause=1):
         position += len(text[0]) + len(text[1])
         found = [line for line in (part.strip().removeprefix("[I/Roblox] ")
                                    for part in text[0].decode(errors="replace").splitlines())
-                 if JOIN.fullmatch(line)]
+                 if pattern.fullmatch(line)]
         if found:
             yield found[-1]
         time.sleep(pause)

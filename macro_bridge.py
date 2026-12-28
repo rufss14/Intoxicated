@@ -203,6 +203,14 @@ class Bridge:
         except (core.Error, OSError) as e:
             print(f"could not follow the game's server: {e}", file=sys.stderr, flush=True)
 
+    def follow_opening(self):
+        """Show each game a mouse while it is joining. Bee Swarm Simulator needs one to load."""
+        for _ in nightcap.joins(self.inst.log, self.alive, 0.2, nightcap.OPENING):
+            try:
+                nightcap.show_mouse(self.inst)
+            except (core.Error, OSError) as e:
+                print(f"could not show the game a mouse: {e}", file=sys.stderr, flush=True)
+
     def held(self):
         """Return whether the user stopped the game since the macro last started playing."""
         here = desktop.folder(self.inst)
@@ -232,7 +240,8 @@ class Bridge:
                 except (OSError, ValueError):
                     pass  # it gave up, or this was not the stand-in
 
-        threading.Thread(target=self.follow_server, daemon=True).start()
+        for follow in (self.follow_server, self.follow_opening):
+            threading.Thread(target=follow, daemon=True).start()
         server.settimeout(0.5)
         before = self.played()
         while self.alive():

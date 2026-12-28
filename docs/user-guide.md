@@ -198,10 +198,3 @@ share it. The file on disk, `output.log`, is not filtered.
 
 Do not use `flatpak kill` on instances with Sober. Flatpak records the wrong process number for them. Use
 Stop.
-
-## Revolution Macro
-
-Support for it is in a separate version,
-[Intoxicated-Revolution](https://github.com/rufss14/Intoxicated-Revolution). It uses the same instances and
-installs in place of this one, and the other way round. Logins and macro options are kept. If **Macro
-performance mode** was on, the first start here puts your earlier frame rate and graphics back.

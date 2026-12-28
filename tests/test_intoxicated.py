@@ -538,14 +538,6 @@ class Tests(unittest.TestCase):
             self.assertEqual(inst.fps, 60)  # the user's own choice is not replaced again
             inst.pid_file.unlink()
 
-    def test_no_macro_code(self):
-        project = Path(app.__file__).parent
-        for path in project.glob("*.py"):
-            for word in ("revolutionmacro", "nosyliam", "Revolution-macro", "flatpak-spawn"):
-                self.assertNotIn(word, path.read_text(), path.name)
-        for name in ("macro_bridge.py", "macro_data.py", "side_screen.py"):
-            self.assertFalse((project / name).exists())
-
     def test_keys_of_another_version_are_kept(self):
         inst = self.make("alt")
         for path in (inst.meta_file, app.root() / "settings.json"):

@@ -183,8 +183,7 @@ A session counts as **unexpected** when it ends with no Stop request and
 ```
 
 Missing or invalid values in our JSON files fall back to defaults, so new settings need no
-migration. Values that this version does not know stay in the file, because
-[Intoxicated-Revolution](#intoxicated-revolution) may need them.
+migration. Values that this version does not know stay in the file, for other versions of Intoxicated.
 
 `SEED` in `nightcap.py` and `sober.py` lists the only paths copied into new instances. Roblox's
 settings file does not exist until the first session, so an inherited frame-rate cap waits
@@ -200,7 +199,7 @@ in `pending_fps` and is written at a later start.
 | `sober.py` | The same for Sober, including its settings file |
 | `roblox_data.py` | Reads and edits Roblox's files: frame rate, account, usage, logs, links, avatars |
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
-| `tests/screenshots.py` | Takes the pictures in `docs/images` |
+| `tests/screenshots.py` | Takes pictures of the app with made-up accounts. Those in `docs/images` are real |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |
 | `report.py` | Problem reports without private details |
 | `packaging/aur/PKGBUILD` | Arch package, built from GitHub |
@@ -220,17 +219,6 @@ The core and data files do not import GTK.
   thread; use `GLib.idle_add` to get back.
 - Stop during a launch adds the name to `cancelled`. `start_many()` checks it before each
   start.
-
-## Intoxicated-Revolution
-
-[Intoxicated-Revolution](https://github.com/rufss14/Intoxicated-Revolution) is a fork that adds Revolution
-Macro. Both use the same app ID, command and instances, and installing one replaces the other. The fork merges
-changes from here, so keep these in mind:
-
-- `install.sh` deletes the fork's extra files, and `save_json()` keeps its options in `instance.json`.
-- `undo_macro_mode()` puts back the frame rate and graphics that its performance mode changed, because nothing
-  here would show that mode or turn it off.
-- Macro code belongs there. `test_no_macro_code` fails if some gets in here.
 
 ## Tests
 

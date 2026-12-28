@@ -36,7 +36,7 @@ done
 python3 -c 'import gi; gi.require_version("Adw", "1")' 2>/dev/null ||
     echo "Warning: PyGObject or libadwaita is not installed" >&2
 
-# Files of earlier versions, and of Intoxicated-Revolution, which installs to the same place.
+# Files of other versions, which install to the same place.
 for f in android.py sober_data.py macro_bridge.py macro_data.py side_screen.py; do rm -f "$lib/$f"; done
 for f in $files; do install -Dm755 "$f" "$lib/$f"; done
 rm -f "$icons/scalable/apps/$id.svg"  # icon used by earlier versions

@@ -578,9 +578,9 @@ def set_low_resource(name, on):
 
 
 def undo_macro_mode(inst):
-    """Put back what macro performance mode changed, once.
+    """Put back what a performance mode of other versions changed, once.
 
-    Only Intoxicated-Revolution has that mode. Here nothing would show it or turn it off.
+    Nothing here would show that mode or turn it off.
     """
     old = read_json(inst.meta_file)
     if not old.get("macro_mode"):

@@ -8,7 +8,7 @@ changing how instances start, stop or are detected.
 ```bash
 python3 tests/test_intoxicated.py   # unit tests, under a second
 python3 tests/test_gui.py           # the real app off-screen, about 15 seconds; needs sway and pasta
-python3 tests/screenshots.py --screenshots docs/images   # new pictures for the README; also needs grim
+python3 tests/screenshots.py --screenshots /tmp   # pictures with made-up accounts; also needs grim
 ```
 
 None of these start Nightcap or Sober. Set `INTOXICATED_DIR` to a temporary folder for anything you run by
@@ -19,8 +19,7 @@ hand, or it acts on your real instances.
 - **Nightcap and Sober stay as they are.** No patching or memory access. Sober's license also bans reverse
   engineering, so learn from its files, sockets, logs and process state only.
 - **Leave logins alone.** Never read, copy or log Nightcap's `auth` folder or Sober's `cookies` file.
-- **No macros here.** Work on Revolution Macro support belongs in
-  [Intoxicated-Revolution](https://github.com/rufss14/Intoxicated-Revolution), a fork of this repository.
+- **No automation.** No macros, anti-AFK or automatic rejoining. They put accounts at more risk.
 - **No new dependencies** beyond the Python standard library and PyGObject.
 - Add a unit test for changes to the core. Update the docs when behaviour changes.
 

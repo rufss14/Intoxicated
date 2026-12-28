@@ -19,8 +19,8 @@ hand, or it acts on your real instances.
 - **Nightcap and Sober stay as they are.** No patching or memory access. Sober's license also bans reverse
   engineering, so learn from its files, sockets, logs and process state only.
 - **Leave logins alone.** Never read, copy or log Nightcap's `auth` folder or Sober's `cookies` file.
-- **No macro files.** Do not add files, patterns, pictures or text from Revolution Macro or any
-  other macro.
+- **No macros here.** Work on Revolution Macro support belongs in
+  [Intoxicated-Revolution](https://github.com/rufss14/Intoxicated-Revolution), a fork of this repository.
 - **No new dependencies** beyond the Python standard library and PyGObject.
 - Add a unit test for changes to the core. Update the docs when behaviour changes.
 

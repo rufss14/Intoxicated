@@ -1,9 +1,7 @@
 import os
 import sys
-import struct
 import subprocess
 import tempfile
-import threading
 import unittest
 import zipfile
 import zlib
@@ -14,12 +12,9 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import desktop
 import intoxicated as app
-import macro_bridge
-import macro_data
 import nightcap
 import sober
 import report
-import side_screen
 import roblox_data as data
 
 
@@ -132,14 +127,13 @@ class Tests(unittest.TestCase):
 
     def test_instance_without_robloxs_files_gets_them(self):
         inst = self.make("old")
-        inst.meta_file.write_text('{"runtime": "waydroid", "macro_mode": true}')
+        inst.meta_file.write_text('{"runtime": "waydroid"}')
         own = self.home / nightcap.DATA
         (own / "payloads/1").mkdir(parents=True)
         (own / "current.json").write_text("{}")
         self.assertFalse(inst.ready)
         self.start("old")
         self.assertTrue((inst.home / nightcap.DATA / "payloads/1").is_dir())
-        self.assertEqual(inst.fps, 30)
         inst.pid_file.unlink()
         inst.app_data.mkdir(parents=True)
         path = inst.app_data / data.FPS_FILE
@@ -216,52 +210,14 @@ class Tests(unittest.TestCase):
         self.assertTrue(env["XAUTHORITY"].startswith(str(desktop.folder(inst))))
         self.assertNotIn("real", env.values())
 
-    def test_macro_only_starts_on_a_separate_desktop(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        with (mock.patch.object(app, "network_prefix", return_value=[]),
-              mock.patch.object(app, "macro_installed", return_value=True),
-              mock.patch.object(desktop, "start"),
-              mock.patch.object(desktop, "move_to_side"),
-              mock.patch.object(desktop, "view") as view,
-              mock.patch.object(app, "start_bridge", return_value=["--bridge"]),
-              mock.patch.object(app, "run_on_desktop") as on_desktop,
-              mock.patch.object(app.subprocess, "Popen") as popen):
-            popen.return_value.pid = os.getpid()
-            popen.return_value.wait.side_effect = app.subprocess.TimeoutExpired("x", 1)
-            for separate, macro in ((False, False), (False, True), (True, False), (True, True)):
-                inst.update(separate_desktop=separate, start_macro=macro)
-                on_desktop.reset_mock()
-                app.run("alt")
-                self.assertEqual(on_desktop.called, separate and macro)
-                inst.pid_file.unlink()
-            self.assertEqual(view.call_args.args[1], "side")
-            self.assertEqual(on_desktop.call_args.args[1][-2:], ["--bridge", app.MACRO_ID])
-            named = app.host_name_prefix(inst)
-            command = on_desktop.call_args.args[1]
-            start = command.index("flatpak") - len(named)
-            self.assertEqual(command[start:start + len(named)], named)
-            on_desktop.reset_mock()
-            app.run("alt", macro=False)
-            on_desktop.assert_not_called()
-            inst.pid_file.unlink()
-            app.start_macro("alt")
-            self.assertIn("--env=LD_LIBRARY_PATH=/app/lib", on_desktop.call_args.args[1])
-            self.assertIn("--no-session-bus", on_desktop.call_args.args[1])
-            inst.update(separate_desktop=False)
-            with self.assertRaisesRegex(app.Error, "separate desktop"):
-                app.start_macro("alt")
-
     def test_play_remembers_the_way(self):
         app.create("a")
         with mock.patch.object(app, "run") as run:
-            app.play("a", True, True)
-            meta = app.Instance("a").meta
-            self.assertTrue(meta["separate_desktop"] and meta["start_macro"])
-            app.play("a", False, False)
+            app.play("a", True)
+            self.assertTrue(app.Instance("a").meta["separate_desktop"])
+            app.play("a", False)
             self.assertFalse(app.Instance("a").meta["separate_desktop"])
             self.assertEqual(run.call_count, 2)
-        self.assertFalse(app.macro_running(app.Instance("a")))
         with self.assertRaises(OSError):
             desktop.Preview(app.Instance("a"))
 
@@ -299,34 +255,6 @@ class Tests(unittest.TestCase):
         app.save_link("alt", "Hive", None)
         self.assertEqual(app.Instance("alt").meta["links"], {})
 
-    def test_macro_log(self):
-        inst = self.make("alt")
-        folder = macro_data.log_folder(inst)
-        folder.mkdir(parents=True)
-        log, path = macro_data.MacroLog(inst), folder / "2026-01-01.log"
-        self.assertFalse(log.poll())
-        path.write_text("[15:00:00] INFO: Starting Macro\n[15:00:01] INFO: Hopping Server\n"
-                        "[15:00:02] ERROR: Failed to open Roblox! Attempt: 1\n[15:00:03] INFO: Mac")
-        self.assertFalse(log.poll())
-        self.assertEqual((log.playing, log.hops, log.failed_opens), (True, 1, 1))
-        with path.open("a") as f:
-            f.write("ro Stopped\n")
-        self.assertTrue(log.poll())
-        self.assertFalse(log.playing or log.poll())
-        self.assertEqual(log.error, "Failed to open Roblox! Attempt: 1")
-
-    def test_copied_macro_settings_have_no_tokens(self):
-        a, b = self.make("a"), self.make("b")
-        path = a.home / macro_data.SETTINGS
-        path.parent.mkdir(parents=True)
-        path.write_text("moveSpeed: 30\ndiscord:\n    botToken: abc\n    webhookUrl: https://x\n")
-        (b.home / macro_data.SETTINGS).parent.mkdir(parents=True)
-        (b.home / macro_data.SETTINGS).write_text("moveSpeed: 20\n")
-        app.copy_macro_settings("a", "b")
-        self.assertEqual((b.home / macro_data.SETTINGS).read_text(),
-                         'moveSpeed: 30\ndiscord:\n    botToken: ""\n    webhookUrl: ""\n')
-        self.assertEqual(len(list((b.home / macro_data.SETTINGS).parent.iterdir())), 2)
-
     def test_report_leaves_out_private_details(self):
         inst = self.make("secretname")
         store = inst.app_data / "LocalStorage/appStorage.json"
@@ -348,282 +276,6 @@ class Tests(unittest.TestCase):
     def test_png(self):
         picture = report.png(2, 1, 12, bytes([1, 2, 3, 0, 4, 5, 6, 0, 9, 9, 9, 9]))
         self.assertEqual(zlib.decompress(picture[41:-16]), b"\0\3\2\1\6\5\4")
-    def test_macro_gets_its_own_computer_name(self):
-        inst = self.make("alt")
-        code = "import os, socket; print(socket.gethostname(), os.getuid())"
-        result = app.subprocess.run([*app.host_name_prefix(inst), sys.executable, "-c", code],
-                                    capture_output=True, text=True)
-        self.assertEqual(result.stdout.split(), ["alt", str(os.getuid())], result.stderr)
-
-    def test_bridge_understands_only_what_the_macro_needs(self):
-        app_id, link = sober.APP_ID, "roblox://placeId=1&gameInstanceId=a-b"
-        host = ["--host", "--directory=/x", "--clear-env", "--env=PATH=/evil"]
-        for args, pid, expected in (
-                (["flatpak", "run", app_id], None, ("open", None)),
-                (["flatpak", "run", "--socket=x11", app_id, link], None, ("open", link)),
-                (["flatpak", "kill", app_id], 7, ("close", None)),
-                (["kill", "-TERM", "7"], 7, ("close", None)),
-                (["flatpak", "ps", "--columns=application,pid,child-pid"], 7,
-                 ("answer", (0, f"{app_id}\t7\t7\n"))),
-                (["flatpak", "ps", "--columns=application,pid,child-pid"], None,
-                 ("answer", (0, ""))),
-                (["pgrep", "-u", "1000", "-x", "sober"], 7, ("answer", (0, "7\n"))),
-                (["pgrep", "-u", "1000", "-x", "sober"], None, ("answer", (1, "")))):
-            self.assertEqual(macro_bridge.understand(host + args, pid), expected)
-        for args in ([], ["flatpak", "run", "org.example.Other"], ["flatpak", "kill", "other"],
-                     ["flatpak", "run", "--command=sh", "org.example.Other", app_id],
-                     ["flatpak", "run", app_id, link, "more"], ["kill", "-TERM", "8"],
-                     ["kill", "-0", "7"], ["sh", "-c", "touch /tmp/x"], ["hyprctl", "dispatch"],
-                     ["flatpak", "override", app_id]):
-            self.assertEqual(macro_bridge.understand(host + args, 7), ("answer", (1, "")))
-
-    def test_bridge_opens_only_the_macros_website_in_the_browser(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        bridge = macro_bridge.Bridge(inst)
-        login = "https://identity.revolutionmacro.com/a?to=http%3A%2F%2F127.0.0.1:5000/callback&s=x"
-        with mock.patch.object(macro_bridge.subprocess, "Popen") as popen:
-            popen.return_value.wait.return_value = 0
-            self.assertEqual(bridge.handle(["xdg-open", login]), (0, ""))
-            self.assertEqual(popen.call_args.args[0], ["xdg-open", login])
-            popen.return_value.wait.side_effect = [
-                macro_bridge.subprocess.TimeoutExpired("x", 5), 0]
-            self.assertEqual(bridge.handle(["xdg-open", login]), (0, ""))
-            popen.reset_mock()
-            for bad in ("https://example.com", "https://revolutionmacro.com.example.com/",
-                        "https://notrevolutionmacro.com/", "https://revolutionmacro.com@example.com",
-                        "https://example.com\\.revolutionmacro.com/", "file:///etc/passwd",
-                        "https://example.com/.revolutionmacro.com", "roblox://placeId=1",
-                        "https://revolutionmacro.com/\n", "--help", ""):
-                self.assertEqual(bridge.handle(["xdg-open", bad]), (1, ""), bad)
-            popen.assert_not_called()
-
-    def test_bridge_opens_and_closes_only_its_instance(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        bridge, calls = macro_bridge.Bridge(inst), []
-        here = desktop.folder(inst)
-
-        def run(name, link, macro):
-            calls.append(("run", name, link, macro))
-            inst.pid_file.write_text(f"{os.getpid()} {app.start_time(os.getpid())}")
-
-        def stop(name, by_user):
-            calls.append(("stop", name, by_user))
-            inst.pid_file.unlink()
-
-        def ask(*args):
-            # The answer to an open request only comes when Sober ends.
-            asking = threading.Thread(target=lambda: answers.append(bridge.handle(list(args))),
-                                      daemon=True)
-            asking.start()
-            asking.join(0.3)
-            return asking
-
-        answers, a, b = [], "roblox://placeId=1", "roblox://placeId=2"
-        opening = ["flatpak", "run", sober.APP_ID]
-        with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop)):
-            first = ask(*opening, a)
-            ask(*opening, a)  # repeated while the window is still opening
-            self.assertEqual(calls, [("run", "alt", a, False)])
-            self.assertTrue(first.is_alive())
-            ask(*opening, b)
-            self.assertEqual(calls[1:], [("stop", "alt", False), ("run", "alt", b, False)])
-            self.assertEqual(bridge.handle(["flatpak", "kill", sober.APP_ID]), (0, ""))
-            first.join(1)
-            self.assertFalse(first.is_alive())
-            calls.clear()
-            # Links with a login ticket, or that are not Roblox links, never get through.
-            for bad in ("roblox://placeId=1&ticket=x", "https://example.com"):
-                self.assertEqual(bridge.handle([*opening, bad])[0], 1)
-            # After the user stops Sober, only a new Start in the macro opens it again.
-            (here / "locked").touch()
-            os.utime(here / "locked", (1, 1))
-            (here / app.STOPPED).touch()
-            self.assertEqual(bridge.handle([*opening, a])[0], 1)
-            self.assertEqual(calls, [])
-            os.utime(here / "locked", (2**32, 2**32))
-            ask(*opening, a)
-            self.assertEqual(calls, [("run", "alt", a, False)])
-            inst.pid_file.unlink()
-            desktop.save_state(inst, {})
-            self.assertEqual(bridge.handle([*opening, a])[0], 1)  # the desktop was stopped
-
-    def test_bridge_leaves_the_home_page_once_the_macro_captures(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        lock = desktop.folder(inst) / "locked"
-        page = "[I/Roblox] 1,2 [FLog::SingleSurfaceApp] {}: (stage:x).\n"
-        home, game = page.format("returnToLuaApp"), page.format("launchUGCGame")
-        nothing = lambda state: None
-        cases = ((home, nothing, True), (home + game, nothing, False),
-                 (home, lambda state: state.update(pid=8), False),  # the macro reopened it
-                 (home, lambda state: lock.unlink(), False))  # the macro stopped
-        for log, meanwhile, closed in cases:
-            lock.touch()
-            inst.log.write_text(log)
-            state = {"pid": 7}
-            with mock.patch.object(app.Instance, "pid", property(lambda _: state["pid"])), \
-                    mock.patch.object(macro_bridge.time, "sleep",
-                                      side_effect=lambda _: meanwhile(state)) as sleep:
-                bridge = macro_bridge.Bridge(inst)
-                with mock.patch.object(bridge, "handle") as handle:
-                    bridge.leave_home_page()
-            sleep.assert_called_once_with(bridge.SETTLE)
-            self.assertEqual(handle.called, closed)
-
-    def test_only_the_user_stopping_holds_the_macro(self):
-        inst = self.make("alt")
-        self.open_desktop(inst)
-        for by_user in (False, True):
-            proc = app.subprocess.Popen(["sh", "-c", "sleep 30 & wait"])
-            try:
-                inst.pid_file.write_text(f"{proc.pid} {app.start_time(proc.pid)}")
-                while not Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text():
-                    pass
-                app.stop("alt", by_user=by_user)
-            finally:
-                proc.kill()
-                proc.wait()
-            self.assertEqual((desktop.folder(inst) / app.STOPPED).exists(), by_user)
-
-    def test_locked_desktop_drops_input(self):
-        def key(down, sym, qemu=False):
-            return (struct.pack(">BBHII", 255, 0, down, sym, 1) if qemu
-                    else struct.pack(">BB2xI", 4, down, sym))
-
-        def mouse(buttons, x, y):
-            return struct.pack(">BBHH", 5, buttons, x, y)
-
-        shift, f3, locked = 0xffe1, 0xffc0, []
-        f = desktop.InputFilter(lambda: bool(locked))
-        encodings = struct.pack(">BxH2i", 2, 2, 7, 0)
-        request = struct.pack(">BBHHHH", 3, 1, 0, 0, 9, 9)
-        # In single bytes, since a message can arrive in pieces.
-        sent = b"RFB 003.008\n" + b"\1\1" + encodings + request + mouse(4, 5, 6) + key(1, shift)
-        self.assertEqual(b"".join(f.feed(bytes([b])) for b in sent), sent)
-        locked.append(True)
-        self.assertEqual(f.feed(key(0, shift)), key(0, shift))  # held since before
-        self.assertEqual(f.feed(mouse(4, 9, 9) + mouse(0, 9, 9)), mouse(0, 5, 6))
-        for down in (1, 0):
-            self.assertEqual(f.feed(key(down, shift) + key(down, shift, True)), b"")
-            self.assertEqual(f.feed(key(down, f3, True)), key(down, f3, True))
-        self.assertEqual(f.feed(mouse(0, 8, 8) + mouse(1, 8, 8) + mouse(0, 8, 8)), b"")
-        self.assertEqual(f.feed(request), request)  # the picture goes on
-        locked.clear()
-        self.assertEqual(f.feed(key(1, shift)), key(1, shift))
-        with self.assertRaises(ValueError):
-            f.feed(b"\x63")
-
-    def test_small_screen_input(self):
-        done = []
-        seat = mock.Mock(codes={ord("a"): (38, False), ord("A"): (38, True), 0xffe1: (50, False),
-                                0xffc0: (69, False)})
-        seat.key = lambda code, down, main=False: done.append((code, bool(down), main))
-        seat.button = lambda number, down: done.append((number, bool(down)))
-        viewer = side_screen.Viewer(seat, None)
-        key = lambda down, sym: struct.pack(">BB2xI", 4, down, sym)
-        mouse = lambda buttons: struct.pack(">BBHH", 5, buttons, 7, 8)
-        viewer.feed(b"RFB 003.008\n\1\1" + mouse(1) + mouse(8) + mouse(0))
-        seat.move.assert_called_with(7, 8)
-        self.assertEqual(done, [(1, True), (1, False), (4, True), (4, False)])
-        done.clear()
-        viewer.feed(key(1, ord("A")) + key(0, ord("A")))  # adds Shift if it is not held
-        self.assertEqual(done, [(50, True, False), (38, True, False), (50, False, False),
-                                (38, False, False)])
-        done.clear()
-        viewer.feed(key(1, 0xffc0) + key(1, ord("a")) + key(1, 0x1234))
-        viewer.let_go()  # it left with keys held
-        self.assertEqual(done, [(69, True, True), (38, True, False), (69, False, True),
-                                (38, False, False)])
-        with self.assertRaises(ValueError):
-            viewer.feed(struct.pack(">B3x", 0) + bytes(16))
-
-    def test_small_screen_gets_the_clipboard_only_when_the_user_pastes(self):
-        control, shift, insert = 0xffe3, 0xffe1, 0xff63
-        seat = mock.Mock(codes={sym: (sym & 0xff, False) for sym in
-                                (control, shift, insert, ord("v"), ord("c"))})
-        order = mock.Mock()
-        order.attach_mock(seat.key, "key")
-        viewer = side_screen.Viewer(seat, None, clipboard=order.clipboard)
-        key = lambda down, sym: struct.pack(">BB2xI", 4, down, sym)
-        mouse = lambda buttons: struct.pack(">BBHH", 5, buttons, 7, 8)
-        copy = lambda text: struct.pack(">B3xi", 6, len(text)) + text
-        put = order.clipboard.put
-        viewer.feed(b"RFB 003.008\n\1\1" + copy(b"caf\xe9") + key(1, ord("v")) + key(0, ord("v")))
-        put.assert_not_called()
-        order.reset_mock()
-        viewer.feed(key(1, control) + key(1, ord("v")) + key(0, ord("v")))
-        self.assertEqual([call[0] for call in order.mock_calls][:3], ["key", "clipboard.put", "key"])
-        put.assert_called_once_with("caf\xe9")
-        viewer.feed(key(1, ord("v")) + key(0, ord("v")))
-        put.assert_called_once()  # the desktop has it already
-        put.reset_mock()
-        viewer.feed(copy(b"old") + key(1, ord("c")) + key(0, ord("c")) + key(1, ord("v")))
-        put.assert_not_called()  # copied in the macro since
-        viewer.let_go()
-        viewer.feed(copy(b"menu") + mouse(1) + mouse(0))
-        put.assert_not_called()
-        viewer.feed(mouse(4) + mouse(0))
-        put.assert_called_once_with("menu")
-        viewer.feed(copy(b"insert") + key(1, shift) + key(1, insert))
-        put.assert_called_with("insert")
-
-    def test_macro_mode_puts_everything_back(self):
-        inst = self.make("alt")
-        path = inst.app_data / data.FPS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('<int name="FramerateCap">240</int><int name="GraphicsQualityLevel">21</int>'
-                        '<token name="SavedQualityLevel">10</token>')
-        app.set_macro_mode("alt", True)
-        self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (30, 1))
-        app.set_macro_mode("alt", False)
-        self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (240, 10))
-        self.assertFalse(inst.meta["macro_mode"])
-
-    def test_changing_the_program_keeps_macro_mode_right(self):
-        xml = '<int name="FramerateCap">{}</int><token name="SavedQualityLevel">10</token>'
-        inst = self.make_sober("alt", '{"graphics_optimization_mode": "quality"}')
-        path = inst.app_data / data.FPS_FILE
-        path.parent.mkdir(parents=True)
-        path.write_text(xml.format(144))
-        app.set_macro_mode("alt", True)
-        self.assertTrue(inst.meta["low_resource"])
-        app.set_runtime("alt", "nightcap")
-        self.assertEqual(path.read_text(), xml.format(144))  # Sober's settings are back
-        self.assertEqual(sober.read_config(inst.home / sober.CONFIG)["graphics_optimization_mode"],
-                         "quality")
-        self.assertEqual((inst.meta["macro_mode"], inst.meta["low_resource"], inst.fps),
-                         (True, False, 30))
-
-    def test_lock_follows_the_log(self):
-        for text, before, expected in (("", True, True), ("", False, False), ("Go", False, True),
-                                       ("Go x End", True, False), ("Go End Go", False, True)):
-            self.assertEqual(desktop.lock_state(text, "Go", "End", before), expected)
-
-    def test_pointer_returns_to_the_main_screen(self):
-        keeper = desktop.PointerKeeper(1920, 1080, idle=0.25)
-        steps = [((700, 300), False, 0, None),      # over the game: left alone, and remembered
-                 ((700, 300), False, 9, None),
-                 ((2000, 50), False, 10, None),     # just arrived on the small screen
-                 ((2000, 50), True, 11, None),      # a held button, such as a drag
-                 ((2000, 50), False, 11.1, None),
-                 ((2000, 50), False, 11.3, (700, 300))]
-        for position, pressed, now, expected in steps:
-            self.assertEqual(keeper.step(position, pressed, now), expected)
-
-    def test_pointer_leaves_the_honey_counter_only_while_the_macro_plays(self):
-        counter = desktop.PointerKeeper.COUNTER
-        keeper = desktop.PointerKeeper(1920, 1080)
-        for position, now, playing, expected in (
-                (counter, 0, True, None), (counter, 0.9, True, None),  # it still has to click
-                (counter, 1.1, True, (960, 540)), (counter, 9, False, None),  # the user's own
-                ((700, 44), 10, True, None), ((700, 44), 19, True, None)):
-            self.assertEqual(keeper.step(position, False, now, playing), expected)
-        small = desktop.PointerKeeper(1280, 720)
-        small.step(counter, False, 0, True)
-        self.assertIsNone(small.step(counter, False, 9, True))
-
     def test_open_desktop_protects_the_instance(self):
         self.open_desktop(self.make("alt"))
         for call in (lambda: app.rename("alt", "x"), lambda: app.delete("alt", yes=True),
@@ -861,6 +513,39 @@ class Tests(unittest.TestCase):
             self.assertEqual(inst.runtime, runtime)
         self.assertEqual([f.read_text() for f in files], ["secret", "secret"])
 
+    def test_macro_performance_mode_is_undone_once(self):
+        for runtime in ("nightcap", "sober"):
+            inst = self.make(runtime, runtime)
+            path = inst.app_data / data.FPS_FILE
+            path.parent.mkdir(parents=True)
+            path.write_text('<int name="FramerateCap">30</int><int name="GraphicsQualityLevel">1</int>'
+                            '<token name="SavedQualityLevel">1</token>')
+            config = inst.home / sober.CONFIG
+            config.parent.mkdir(parents=True)
+            config.write_text('{"graphics_optimization_mode": "performance"}')
+            app.save_json(inst.meta_file, {
+                "macro_mode": True, "start_macro": True, "low_resource": runtime == "sober",
+                "saved_graphics": "quality", "before_macro_mode": {"low": False, "fps": 240, "quality": 10}})
+            self.start(runtime)
+            inst.pid_file.unlink()
+            self.assertEqual((inst.fps, data.read_quality(inst.app_data)), (240, 10))
+            self.assertEqual(sober.read_config(config)["graphics_optimization_mode"],
+                             "quality" if runtime == "sober" else "performance")
+            left = app.read_json(inst.meta_file)
+            self.assertEqual((left["macro_mode"], left["start_macro"]), (False, True))
+            inst.apply_fps(60)
+            self.start(runtime)
+            self.assertEqual(inst.fps, 60)  # the user's own choice is not replaced again
+            inst.pid_file.unlink()
+
+    def test_no_macro_code(self):
+        project = Path(app.__file__).parent
+        for path in project.glob("*.py"):
+            for word in ("revolutionmacro", "nosyliam", "Revolution-macro", "flatpak-spawn"):
+                self.assertNotIn(word, path.read_text(), path.name)
+        for name in ("macro_bridge.py", "macro_data.py", "side_screen.py"):
+            self.assertFalse((project / name).exists())
+
     def test_keys_of_another_version_are_kept(self):
         inst = self.make("alt")
         for path in (inst.meta_file, app.root() / "settings.json"):
@@ -954,65 +639,6 @@ class Tests(unittest.TestCase):
         for text, expected in ((window + end.format(0), True), (window + end.format(1), False),
                                (window + end.format(0) + window, False), ("", False)):
             self.assertEqual(nightcap.ended_well(text), expected, text)
-
-    def test_game_follows_the_macros_pointer(self):
-        inst = self.make("alt")
-        self.assertNotIn("SDL_VIDEO_X11_XINPUT2", nightcap.environment(inst, {}, "x"))
-        inst.update(separate_desktop=True)
-        self.assertEqual(nightcap.environment(inst, {}, "x")["SDL_VIDEO_X11_XINPUT2"], "0")
-
-    def test_games_see_a_mouse_only_while_they_join(self):
-        inst = self.make("alt")
-        page = "[I/Roblox] 1Z,2,3,6 [FLog::SingleSurfaceApp] {}: (stage:LuaApp).\n"
-        inst.log.write_text(page.format("returnToLuaApp") + page.format("setStage"))
-        bridge = macro_bridge.Bridge(inst)
-        with (mock.patch.object(bridge, "alive", side_effect=[True, False]),
-              mock.patch.object(nightcap, "show_mouse") as show):
-            bridge.follow_opening()
-        show.assert_not_called()
-        inst.log.write_text(page.format("launchUGCGame"))
-        with (mock.patch.object(bridge, "alive", side_effect=[True, True, False]),
-              mock.patch.object(nightcap, "show_mouse", side_effect=app.Error("gone")) as show):
-            bridge.follow_opening()  # an error must not end it, or later games get no mouse
-        show.assert_called_once_with(inst)
-        with mock.patch.object(desktop, "execute") as execute:
-            nightcap.show_mouse(inst, seconds=1)
-        cmd = execute.call_args.args[1]
-        self.assertEqual(cmd[:4], ["xdotool", "mousemove", "960", "540"])
-        self.assertEqual((cmd.count("1"), cmd.count("-1")), (5, 5))  # ends where it began
-
-    def test_macro_learns_the_server_of_nightcaps_game(self):
-        log, alive = self.home / "log", mock.Mock(return_value=True)
-        first, second = (f"2026-12-28T19:38:47.027Z,44.0,8866b6c0,6 [FLog::Output] ! Joining game "
-                         f"'{n * 8}-1111-2222-3333-444444444444' place 1 at 10.0.0.1" for n in "ab")
-        log.write_text(f"secret\n[I/Roblox] {first}\n" + "x" * 500 + "\n")
-        joins = nightcap.joins(log, alive, pause=0)
-        self.assertEqual(next(joins), first)
-        log.write_text(f"[I/Roblox] {second}\n")  # started again
-        self.assertEqual(next(joins), second)
-        alive.return_value = False
-        self.assertEqual(list(joins), [])
-
-    def test_bridge_leaves_what_sober_does_itself(self):
-        inst = self.make("alt", "sober")
-        bridge = macro_bridge.Bridge(inst)
-        self.mark_running(inst)
-        with (mock.patch.object(nightcap, "show_as_sober") as show,
-              mock.patch.object(nightcap, "share_server") as share):
-            bridge.follow_window()
-            bridge.forget_server()
-        show.assert_not_called()
-        share.assert_not_called()
-
-    def test_bridge_names_nightcaps_window(self):
-        inst = self.make("cap")
-        bridge = macro_bridge.Bridge(inst)
-        with mock.patch.object(nightcap, "show_as_sober") as show:
-            bridge.follow_window()
-            show.assert_not_called()  # nothing runs
-            self.mark_running(inst)
-            bridge.follow_window()
-            show.assert_called_once_with(inst)
 
     def test_links_never_carry_login(self):
         target = quote("https://www.roblox.com/Game/PlaceLauncher.ashx?request=RequestGameJob"

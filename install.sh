@@ -9,7 +9,7 @@ lib=$HOME/.local/lib/intoxicated
 bin=$HOME/.local/bin
 icons=$share/icons/hicolor
 desktop=$share/applications/$id.desktop
-files="intoxicated.py intoxicated_gui.py desktop.py side_screen.py macro_bridge.py macro_data.py nightcap.py report.py roblox_data.py sober.py tray.py"
+files="intoxicated.py intoxicated_gui.py desktop.py nightcap.py report.py roblox_data.py sober.py tray.py"
 
 if [ "${1:-}" = remove ]; then
     # Give Roblox links back to the previous program before our menu entry disappears.
@@ -30,13 +30,14 @@ command -v mocktail >/dev/null || echo "Warning: Nightcap is not installed (nigh
 for tool in pasta python3; do
     command -v $tool >/dev/null || echo "Warning: $tool is not installed" >&2
 done
-for tool in sway Xwayland openbox wayvnc vncviewer xrandr xdotool; do
+for tool in sway Xwayland openbox wayvnc vncviewer; do
     command -v $tool >/dev/null || echo "Note: separate desktops also need $tool" >&2
 done
 python3 -c 'import gi; gi.require_version("Adw", "1")' 2>/dev/null ||
     echo "Warning: PyGObject or libadwaita is not installed" >&2
 
-rm -f "$lib/android.py" "$lib/sober_data.py"  # files of earlier versions
+# Files of earlier versions, and of Intoxicated-Revolution, which installs to the same place.
+for f in android.py sober_data.py macro_bridge.py macro_data.py side_screen.py; do rm -f "$lib/$f"; done
 for f in $files; do install -Dm755 "$f" "$lib/$f"; done
 rm -f "$icons/scalable/apps/$id.svg"  # icon used by earlier versions
 for s in 48 128 512; do install -Dm644 "data/$id-$s.png" "$icons/${s}x$s/apps/$id.png"; done

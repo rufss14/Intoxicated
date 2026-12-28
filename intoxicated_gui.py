@@ -22,7 +22,6 @@ except ImportError:  # GLib before 2.80
 
 import desktop
 import intoxicated as core
-import macro_data
 import report
 import nightcap
 import roblox_data
@@ -33,8 +32,6 @@ APP_ID = "org.intoxicated.Intoxicated"
 APP_NAME = "Intoxicated"
 LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
-NORMAL_USE = 10  # seconds after the user's last input in which a stop is no surprise
-STILL = 60  # seconds without any change before a picture counts as frozen
 LAUNCHING = ("Waiting to start…", "Starting…")
 COLOURS = {"blue": "#3584e4", "teal": "#2190a4", "green": "#3a944a", "yellow": "#c88800",
            "orange": "#ed5b00", "red": "#e62d42", "pink": "#d56199", "purple": "#9141ac"}
@@ -96,10 +93,6 @@ class Data:
         self.pid, self.ready, self.meta = inst.pid, inst.ready, inst.meta
         self.runtime = inst.runtime
         self.desktop = desktop.running(inst)
-        self.macro_open = self.desktop and core.macro_running(inst)
-        self.playing = self.desktop and desktop.lock_active(inst)  # Revolution Macro is playing
-        self.macro_text = ""  # what the macro did in this session
-        self.still = 0  # seconds since the picture last changed
         self.account = self.read_account(inst)
         self.usage = roblox_data.usage(self.pid) if self.pid else None
         self.time = time.monotonic()
@@ -141,10 +134,8 @@ class Data:
         """(text, style class)"""
         if self.busy:
             return self.busy, "accent"
-        if self.playing and self.pid and self.still >= STILL:
-            return f"Picture frozen for {duration(self.still)}", "warning"
         if self.pid:
-            return "Macro playing" if self.playing else "Running", "success"
+            return "Running", "success"
         if self.meta["unexpected"]:
             return "Closed unexpectedly", "error"
         if not self.ready:
@@ -206,10 +197,10 @@ class Previews:
         self.on_loaded = on_loaded
         self.wanted = {}  # name -> (times to halve the size, seconds between pictures)
         self.threads, self.unshown = {}, set()
-        self.textures, self.seen, self.told = {}, {}, set()
+        self.textures, self.seen = {}, {}
 
     def update(self, data, wanted):
-        """Set how to fetch pictures, or None to stop. Sets data.still from the ones so far."""
+        """Set how to fetch pictures, or None to stop."""
         name = data.name
         if not data.desktop or not wanted:
             for kept in (self.wanted, self.textures, self.seen):
@@ -221,11 +212,6 @@ class Previews:
                 self.threads[name] = thread = threading.Thread(target=self.fetch, args=(data.inst,),
                                                                daemon=True)
                 thread.start()
-        if not data.pid:
-            self.seen.pop(name, None)
-        elif name in self.seen:
-            _, changed, last = self.seen[name]
-            data.still = last - changed
 
     def fetch(self, inst):
         name, source = inst.name, None
@@ -255,11 +241,9 @@ class Previews:
         if name not in self.wanted:
             return
         width, height, stride, pixels = picture
-        now, before = time.monotonic(), self.seen.get(name)
-        same = before and before[0] == mark
-        self.seen[name] = mark, before[1] if same else now, now
-        if same and name in self.textures:
+        if self.seen.get(name) == mark:
             return
+        self.seen[name] = mark
         self.textures[name] = Gdk.MemoryTexture.new(
             width, height, Gdk.MemoryFormat.B8G8R8X8, GLib.Bytes.new(pixels), stride)
         self.on_loaded(name)
@@ -294,15 +278,11 @@ class PlayButton(Adw.Bin):
             return lambda: window.work(self.data.name, label, func, *args)
         for section in (
                 (("normal", "Play in a Normal Window",
-                  work("Starting…", core.play, False, False)),
+                  work("Starting…", core.play, False)),
                  ("separate", "Play on a Separate Desktop",
-                  work("Starting…", core.play, True, False)),
-                 ("with-macro", "Play with Revolution Macro",
-                  work("Starting…", core.play, True, True)),
+                  work("Starting…", core.play, True)),
                  ("link", "Join with a Link…", lambda: window.ask_link(self.data.name))),
-                (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),
-                 ("view-macro", "View Macro", work("Opening macro…", core.view_desktop, "side")),
-                 ("macro", "Start Revolution Macro", work("Starting macro…", core.start_macro))),
+                (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),),
                 (("mute", "Mute Game", lambda: window.set_muted(self.data.name, True)),
                  ("unmute", "Unmute Game", lambda: window.set_muted(self.data.name, False))),
                 (("restart", "Restart Game", work("Restarting…", core.restart)),
@@ -328,7 +308,6 @@ class PlayButton(Adw.Bin):
 
     def update_menu(self, data):
         idle, running = not data.pid and not data.busy, bool(data.pid) and not data.busy
-        able, macro = not desktop_hint(), core.macro_installed()
         links = sorted(data.meta["links"])
         if links != self.shown_links:
             self.shown_links = links
@@ -339,11 +318,9 @@ class PlayButton(Adw.Bin):
                 self.links_menu.append_item(item)
         self.group.lookup_action("join").set_enabled(not data.busy)
         for key, enabled in (
-                ("normal", idle and not data.desktop), ("separate", idle and able),
-                ("with-macro", idle and able and macro), ("link", not data.busy),
+                ("normal", idle and not data.desktop), ("separate", idle and not desktop_hint()),
+                ("link", not data.busy),
                 ("view", data.desktop and not data.busy),
-                ("view-macro", data.desktop and not data.busy and data.macro_open),
-                ("macro", running and data.desktop and macro and not data.macro_open),
                 ("mute", running and not data.meta["muted"]),
                 ("unmute", running and data.meta["muted"]),
                 ("restart", running), ("stop-all", data.desktop and not data.busy)):
@@ -355,9 +332,7 @@ class PlayButton(Adw.Bin):
         self.content.set_label("Stop" if running else "Play")
         self.content.set_icon_name("media-playback-stop-symbolic" if running
                                    else "media-playback-start-symbolic")
-        how = ""
-        if data.meta["separate_desktop"] and not running:
-            how = " with Revolution Macro" if data.meta["start_macro"] else " on Its Desktop"
+        how = " on Its Desktop" if data.meta["separate_desktop"] and not running else ""
         self.button.set_tooltip_text(f"{'Stop' if running else 'Start'} {data.name}{how}")
         self.update_menu(data)
         self.set_sensitive(not data.busy)
@@ -497,8 +472,6 @@ class InstancePage(Adw.NavigationPage):
                     "Settings are copied. The login is not.")),
                 ("folder", "Open Folder", False, lambda *_: window.open_path(self.inst.home)),
                 ("report", "Report Problem…", False, lambda *_: window.ask_report(self.name)),
-                ("copy-macro", "Copy Macro Settings To…", False,
-                 lambda *_: window.choose_macro_target(self.name)),
                 ("screenshot", "Save Screenshot", False, lambda *_: window.save_shot(self.name)),
                 ("delete", "Delete…", True, lambda *_: window.ask_delete(self.name))):
             action = Gio.SimpleAction(name=key)
@@ -509,8 +482,6 @@ class InstancePage(Adw.NavigationPage):
                 self.stopped_actions.append(action)
             if key == "screenshot":
                 self.shot_action = action
-            elif key == "copy-macro":
-                self.copy_action = action
         self.insert_action_group("page", actions)
         header = Adw.HeaderBar()
         header.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
@@ -575,16 +546,6 @@ class InstancePage(Adw.NavigationPage):
         self.desktop_row.add_suffix(self.view_button)
         self.desktop_row.add_suffix(self.stop_button)
         self.needed_row, self.shown_hint = None, ""
-        self.macro = Adw.SwitchRow(title="Also start Revolution Macro",
-                                   subtitle="Blocks your input to the game while it plays. "
-                                            "Roblox may moderate accounts that use macros",
-                                   active=data.meta["start_macro"])
-        self.macro.connect("notify::active", lambda r, _: self.save(start_macro=r.get_active()))
-        self.macro_button = Gtk.Button(label="View", valign=Gtk.Align.CENTER,
-                                       tooltip_text="View the Macro's Window")
-        self.macro_button.connect("clicked", lambda *_: self.window.work(
-            self.name, "Opening macro…", core.view_desktop, "side"))
-        self.macro.add_suffix(self.macro_button)
         self.preview, self.picture = preview_button(self.window, self.name, -1, 200)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         hide = Gtk.Button(icon_name="view-conceal-symbolic", tooltip_text="Hide Preview",
@@ -600,14 +561,12 @@ class InstancePage(Adw.NavigationPage):
         self.preview_row = Adw.PreferencesRow(child=overlay, activatable=False, visible=False,
                                               focusable=False)
         self.size = Adw.ComboRow(
-            title="Desktop size", subtitle="Smaller is lighter, but the macro may not recognise the game",
+            title="Desktop size", subtitle="Smaller is lighter",
             model=Gtk.StringList.new([s.replace("x", " × ") for s in desktop.MAIN_SIZES]),
             selected=desktop.MAIN_SIZES[1:].count(data.meta["desktop_size"]))
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
-        self.session = Adw.ActionRow(title="Macro session", css_classes=["property"])
-        for row in (self.preview_row, self.runtime, self.desktop, self.macro, self.session,
-                    self.desktop_row, self.size):
+        for row in (self.preview_row, self.runtime, self.desktop, self.desktop_row, self.size):
             group.add(row)
         return group
 
@@ -679,12 +638,6 @@ class InstancePage(Adw.NavigationPage):
                                  visible=data.runtime == "sober")
         self.low.connect("notify::active", self.toggle_low)
         group.add(self.low)
-        self.macro_mode = Adw.SwitchRow(
-            title="Macro performance mode", active=data.meta["macro_mode"],
-            subtitle="Lowest graphics and 30 FPS, the most the macro looks at. "
-                     "Turn it off if the macro misses things")
-        self.macro_mode.connect("notify::active", self.toggle_macro_mode)
-        group.add(self.macro_mode)
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**30
         for key, title, subtitle, top in (
                 ("cpu_limit", "CPU limit", "Processor threads it may use. 0 means no limit",
@@ -745,18 +698,13 @@ class InstancePage(Adw.NavigationPage):
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
         self.update_desktop(data)
-        easy = data.meta["macro_mode"]  # it sets the frame rate and graphics itself
-        self.fps_row.set_sensitive(idle and not easy)
+        self.fps_row.set_sensitive(idle)
         editable = idle and not self.config_error
         for row in self.sober_rows:
             row.set_sensitive(editable and not (row is self.graphics_row and self.low.get_active()))
-        self.low.set_sensitive(editable and not easy)
+        self.low.set_sensitive(editable)
         self.apply_all.set_sensitive(not self.config_error)
         self.apply_all.set_visible(len(self.window.data) > 1)
-        self.macro_mode.set_visible(core.macro_installed() or easy)
-        self.macro_mode.set_sensitive(idle and not data.desktop)
-        self.copy_action.set_enabled((data.inst.home / macro_data.SETTINGS).exists()
-                                     and len(self.window.data) > 1)
         self.settings_group.set_description(
             self.config_error or ("" if idle else "Stop this instance to change its settings."))
         self.cache_row.set_sensitive(idle)
@@ -804,14 +752,8 @@ class InstancePage(Adw.NavigationPage):
         self.desktop.set_subtitle("Stop the desktop to change this" if data.desktop
                                   else "Stop this instance to change this" if data.pid
                                   else "Runs hidden, with its own pointer and keyboard")
-        self.macro.set_active(data.meta["start_macro"])  # the Play menu changes it too
-        self.macro.set_visible(on and core.macro_installed())
         self.size.set_visible(on)
         self.size.set_sensitive(not locked)
-        self.session.set_visible(bool(data.macro_text))
-        self.session.set_subtitle(GLib.markup_escape_text(data.macro_text))
-        self.macro_button.set_visible(data.desktop and data.meta["start_macro"])
-        self.macro_button.set_sensitive(not data.busy)
         self.desktop_row.set_visible(data.desktop or on)
         self.desktop_row.set_title("Desktop open" if data.desktop else "Desktop closed")
         self.desktop_row.set_subtitle("Uses memory until you stop it" if data.desktop
@@ -858,12 +800,6 @@ class InstancePage(Adw.NavigationPage):
         self.syncing = True
         self.graphics_row.set_selected(values.index(value) if value in values else 0)
         self.syncing = False
-
-    def toggle_macro_mode(self, row, _):
-        if row.get_active() != self.inst.meta["macro_mode"]:
-            # Opens the page again, since this changes other settings on it.
-            self.window.work(self.name, "Saving…", core.set_macro_mode, row.get_active(),
-                             then=self.name)
 
     def ask_clear(self):
         self.window.confirm(f"Clear {self.name}'s cache?",
@@ -987,7 +923,6 @@ class Window(Adw.ApplicationWindow):
         self.previews = Previews(self.show_preview)
         self.sound = ThreadPoolExecutor(max_workers=1)
         self.muting = None
-        self.macro_logs = {}
 
         self.nav = Adw.NavigationView()
         self.nav.add(self.build_main())
@@ -1124,8 +1059,6 @@ class Window(Adw.ApplicationWindow):
         self.data = {i.name: Data(i, self.busy.get(i.name), self.data.get(i.name)) for i in instances}
         for data in self.data.values():
             self.previews.update(data, self.preview_need(data))
-            self.warn_frozen(data)
-            self.follow_macro(data)
         self.keep_sound()
         for name in set(self.cards) - set(self.data):
             self.flow.remove(self.cards.pop(name))
@@ -1172,17 +1105,15 @@ class Window(Adw.ApplicationWindow):
             return None
         page = self.nav.get_visible_page()
         if self.is_visible() and not self.is_suspended():
-            slower = 3 if data.meta["macro_mode"] else 1
             if page is self.main_page:
-                return 2, slower / 15
+                return 2, 1 / 15
             if isinstance(page, WallPage):
-                return 1, slower / 15
+                return 1, 1 / 15
             if getattr(page, "name", None) == data.name:
                 if isinstance(page, InstancePage):
-                    return 1, slower / 15
+                    return 1, 1 / 15
                 return int(self.get_width() * self.get_scale_factor() <= 1200), 1 / 30
-        # Nobody sees it. Look now and then, to notice a game that froze.
-        return (2, 5) if data.playing else None
+        return None
 
     def enlarge(self, name):
         if name in self.data and self.data[name].desktop:
@@ -1203,47 +1134,6 @@ class Window(Adw.ApplicationWindow):
                  if d.pid and (d.meta["muted"] or d.meta["volume"] != 100)]
         if muted and (not self.muting or self.muting.done()):
             self.muting = self.sound.submit(core.apply_sound, muted)
-
-    def warn_frozen(self, data):
-        told = self.previews.told
-        if data.still < STILL:
-            told.discard(data.name)
-        elif data.playing and data.name not in told:
-            told.add(data.name)
-            self.get_application().notify(f"frozen-{data.name}", f"{data.name} may have frozen",
-                                          "Its picture has not changed for a minute while the macro "
-                                          "plays. A report was saved in its folder.")
-            # Now, as the logs and the picture say less once it was restarted.
-            self.sound.submit(self.save_freeze, data.inst)
-
-    def save_freeze(self, inst):
-        try:
-            report.make(inst, inst.dir / "last-freeze.zip")
-        except Exception as e:  # nobody asked for it, so nobody is waiting
-            print(f"intoxicated: no freeze report: {type(e).__name__}", file=sys.stderr)
-
-    def follow_macro(self, data):
-        if not data.desktop:
-            self.macro_logs.pop(data.name, None)
-            return
-        log = self.macro_logs.setdefault(data.name, macro_data.MacroLog(data.inst))
-        failed = log.failed_opens
-        stopped = log.poll()
-        app = self.get_application()
-        if stopped and log.ended - desktop.last_used(data.inst) > NORMAL_USE and data.pid:
-            app.notify(f"macro-{data.name}", f"The macro stopped on {data.name}", log.error)
-        if failed < 3 <= log.failed_opens:
-            app.notify(f"macro-{data.name}", f"The macro can't open the game on {data.name}",
-                       "It failed three times in a row.")
-        if log.since:
-            parts = [f"{'Playing' if log.playing else 'Played'} for "
-                     f"{duration((time.time() if log.playing else log.ended) - log.since)}"]
-            if log.hops:
-                parts.append(f"{log.hops} server change{'s' if log.hops > 1 else ''}")
-            if log.error:
-                parts.append(f"last error at {time.strftime('%H:%M', time.localtime(log.error_at))}: "
-                             f"{log.error}")
-            data.macro_text = " · ".join(parts)
 
     def save_shot(self, name):
         folder = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
@@ -1305,23 +1195,6 @@ class Window(Adw.ApplicationWindow):
                      "show what is on the game's screen. Nothing is sent.", "Save",
                      lambda: self.work(name, "Saving report…", core.make_report, folder,
                                        message=f"Report saved in {folder}"))
-
-    def choose_macro_target(self, name):
-        others = [n for n in self.data if n != name]
-        target = Adw.ComboRow(title="Copy to", model=Gtk.StringList.new(others))
-        group = Adw.PreferencesGroup()
-        group.add(target)
-        dialog = Adw.AlertDialog(
-            heading="Copy macro settings?", extra_child=group,
-            body="This replaces the other instance's macro settings and keeps the old ones in a "
-                 "file beside them. Sign-ins, tokens and webhooks are not copied.")
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("ok", "Copy")
-        dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-        dialog.connect("response::ok", lambda *_: self.work(
-            name, "Copying…", core.copy_macro_settings, others[target.get_selected()],
-            message="Macro settings copied"))
-        dialog.present(self)
 
     def update_banner(self):
         left = [n for n, d in self.data.items() if d.desktop_left_open]
@@ -1692,9 +1565,7 @@ class Window(Adw.ApplicationWindow):
             dependency_row("pasta", "" if shutil.which("pasta") else install_hint("passt")),
             dependency_row("Separate desktops (optional)", desktop_hint()),
             dependency_row("Muting and volume (optional)",
-                           "" if shutil.which("pactl") else "Install pactl"),
-            dependency_row("Revolution Macro (optional)", "" if core.macro_installed() else
-                           "Get it from its own website if you want to use it")]))
+                           "" if shutil.which("pactl") else "Install pactl")]))
         start = Gtk.Button(label="Get Started", css_classes=["pill", "suggested-action"],
                            halign=Gtk.Align.CENTER, margin_top=12, margin_bottom=18)
         view = Adw.ToolbarView(content=page)
@@ -1720,7 +1591,7 @@ class Window(Adw.ApplicationWindow):
         general.add(delay)
         for key, title, subtitle in (
                 ("tray", "Tray icon", "Closing the window keeps Intoxicated in the tray"),
-                ("notifications", "Notifications", "Tell me when an instance or macro stops unexpectedly"),
+                ("notifications", "Notifications", "Tell me when an instance stops unexpectedly"),
                 ("previews", "Live previews", "Show a small picture of each separate desktop"),
                 ("avatars", "Avatar pictures",
                  "Sends each account's user ID to Roblox to download its picture")):

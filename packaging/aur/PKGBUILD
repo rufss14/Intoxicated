@@ -10,16 +10,12 @@ depends=(gtk4 libadwaita passt python python-gobject)
 makedepends=(git)
 optdepends=(
     'nightcap-bin: runs Roblox'
-    'flatpak: Sober and Revolution Macro'
+    'flatpak: Sober'
     'sway: separate desktops'
     'xorg-xwayland: separate desktops'
     'openbox: separate desktops'
     'wayvnc: separate desktops'
     'tigervnc: separate desktops'
-    'xorg-xrandr: separate desktops'
-    'xdotool: separate desktops'
-    'libxi: separate desktops'
-    'libxtst: separate desktops'
     'libpulse: muting and volume'
 )
 provides=(intoxicated)

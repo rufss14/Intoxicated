@@ -18,22 +18,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import desktop
-import macro_data
 import nightcap
 import roblox_data
 import sober
 from desktop import Error, start_time
 
-MACRO_ID = macro_data.MACRO_ID
-# These close its ways back to the user's real desktop: /dev/uinput, Hyprland's socket, Wayland
-# and the session bus (portals, commands outside its sandbox). It must never run without them.
-MACRO = ["flatpak", "run", "--nodevice=all", "--device=dri", "--nosocket=wayland", "--socket=x11",
-         "--nofilesystem=xdg-run/hypr", "--no-session-bus",
-         # Not part of the fence: without it, the macro does not find its own ONNX Runtime, and
-         # its text reading and buff detection stay off.
-         "--env=LD_LIBRARY_PATH=/app/lib", MACRO_ID]
-# In a desktop's folder: the user stopped the game, so the macro may not simply open it again.
-STOPPED = "stopped-by-user"
 # What an instance can run with. Each keeps a login and settings of its own.
 RUNTIMES = {"nightcap": nightcap, "sober": sober}
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
@@ -59,10 +48,7 @@ DEFAULT_META = {
     "runtime": "",  # one of RUNTIMES; see Instance.runtime for those without a choice
     "low_resource": False, "saved_graphics": "",  # Sober only
     "separate_desktop": False,  # run on a hidden desktop of its own; see desktop.py
-    "start_macro": False,  # with separate_desktop: start Revolution Macro there too
     "desktop_size": "",  # of the separate desktop; "" = the largest
-    "macro_mode": False,  # run at the least that Revolution Macro needs
-    "before_macro_mode": {},  # what to put back when it is turned off
     "preview": True,  # show live pictures of the separate desktop
     "muted": False,
     "volume": 100,
@@ -276,7 +262,7 @@ def seed(inst, source=None):
         program.adapt_config(config)
     if not inst.meta["pending_fps"] and roblox_data.read_fps(inst.app_data) is None:
         # Roblox's settings file does not exist yet, so this is set at a later start.
-        inst.update(pending_fps=30 if inst.meta["macro_mode"] else source.fps if source else
+        inst.update(pending_fps=source.fps if source else
                     roblox_data.read_fps(Path.home() / program.APP_DATA) or 0)
 
 
@@ -294,9 +280,7 @@ def create(name, source=None):
             meta = origin.meta
             inst.update(**{k: meta[k] for k in ("colour", "cpu_limit", "memory_limit",
                                                 "low_resource", "saved_graphics",
-                                                "separate_desktop", "start_macro",
-                                                "desktop_size", "macro_mode",
-                                                "before_macro_mode")})
+                                                "separate_desktop", "desktop_size")})
     except BaseException:
         remove_tree(inst.dir)
         raise
@@ -380,15 +364,6 @@ def make_report(name, folder):
     return report.make(inst, Path(folder) / f"intoxicated-report-{time.strftime('%Y%m%d-%H%M%S')}.zip")
 
 
-def copy_macro_settings(name, target):
-    source, target = Instance(name).require(), Instance(target).require()
-    if macro_running(target):  # it would write its own settings back
-        raise Error(f"close Revolution Macro on {target.name} first")
-    if not (source.home / macro_data.SETTINGS).exists():
-        raise Error(f"Revolution Macro has no settings on {source.name} yet")
-    macro_data.copy_settings(source, target)
-
-
 def check():
     """Return [(name, whether it is there, what it is needed for)]."""
     tools = [*desktop.TOOLS, "vncviewer"]
@@ -398,8 +373,7 @@ def check():
             *((tool, bool(shutil.which(tool)), "separate desktops") for tool in tools),
             ("systemd-run", bool(shutil.which("systemd-run")), "limits and usage figures"),
             ("pactl", bool(shutil.which("pactl")), "muting and volume"),
-            ("flatpak", bool(shutil.which("flatpak")), "Sober and the macro option"),
-            ("Revolution Macro", macro_installed(), "the macro option")]
+            ("flatpak", bool(shutil.which("flatpak")), "Sober")]
 
 
 def show_check():
@@ -409,7 +383,7 @@ def show_check():
 
 @contextmanager
 def starting(inst):
-    """Hold while starting an instance: the user and Revolution Macro may both try at once."""
+    """Hold while starting an instance: the app and the command line may both try at once."""
     # Shared by all that use Sober, because only one of them may run.
     path = root() / ".starting-sober" if inst.runtime == "sober" else inst.dir / "starting"
     with open(path, "w") as lock:
@@ -440,8 +414,7 @@ def startable(names):
     return chosen, skipped
 
 
-def run(name, uri=None, macro=True):
-    """Start an instance. macro=False leaves Revolution Macro alone even if it is chosen."""
+def run(name, uri=None):
     inst = Instance(name).require()
     with starting(inst):
         if inst.pid:
@@ -452,13 +425,7 @@ def run(name, uri=None, macro=True):
             except ValueError as e:
                 raise Error(str(e)) from None
         require_free(inst)
-        with_macro = macro and inst.meta["separate_desktop"] and inst.meta["start_macro"]
         start_game(inst, uri)
-    if with_macro:
-        try:
-            start_macro(name)
-        except (Error, OSError) as e:
-            raise Error(f"The game started, but Revolution Macro did not: {e}") from None
 
 
 def session_started(inst):
@@ -470,16 +437,14 @@ def start_game(inst, uri):
     name, program = inst.name, inst.program
     command = program.command(inst, uri, sound_id(inst))
     inst.settle()
+    undo_macro_mode(inst)
     seed(inst)  # Roblox's files may be missing, as in one that an earlier version ran with Sober
     if inst.meta["pending_fps"]:
         inst.apply_fps(inst.meta["pending_fps"])
-    if inst.meta["macro_mode"]:  # also when the instance was new, without Roblox's settings
-        roblox_data.write_quality(inst.app_data, 1)
 
     env = environment(inst)
     if inst.meta["separate_desktop"]:
         desktop.start(inst)
-        (desktop.folder(inst) / STOPPED).unlink(missing_ok=True)
         env = desktop.environment(inst, env)
 
     env = program.environment(inst, env, sound_id(inst))
@@ -522,13 +487,11 @@ def start_many(names, delay, progress, cancelled=lambda name: False):
             progress(name, True)
 
 
-def stop(name, by_user=True):
+def stop(name):
     inst = Instance(name).require()
     pid = inst.pid
     if not pid:
         raise Error(f"{name} is not running")
-    if by_user and desktop.running(inst):
-        (desktop.folder(inst) / STOPPED).touch()
     inst.update(stop_requested=True)
     kill_game(pid)
     deadline = time.monotonic() + 5
@@ -594,13 +557,9 @@ def set_runtime(name, runtime):
     if not program.installed():
         raise Error(f"{program.NAME} is not installed ({program.INSTALL})")
     inst.require_closed().settle()
-    macro_mode = inst.meta["macro_mode"]
-    if macro_mode:  # it changed the settings of the old one
-        set_macro_mode(name, False)
+    undo_macro_mode(inst)  # it belongs to the old one
     inst.update(runtime=runtime, pending_fps=0, unexpected=False)
     seed(inst)
-    if macro_mode:
-        set_macro_mode(name, True)
 
 
 def set_low_resource(name, on):
@@ -618,26 +577,21 @@ def set_low_resource(name, on):
         inst.update(low_resource=False, saved_graphics="")
 
 
-def set_macro_mode(name, on):
-    """Lowest graphics and 30 FPS, for an instance that only a macro looks at."""
-    inst = Instance(name).require_closed()
-    if on == inst.meta["macro_mode"]:
+def undo_macro_mode(inst):
+    """Put back what macro performance mode changed, once.
+
+    Only Intoxicated-Revolution has that mode. Here nothing would show it or turn it off.
+    """
+    old = read_json(inst.meta_file)
+    if not old.get("macro_mode"):
         return
-    if on:
-        before = {"low": inst.meta["low_resource"], "fps": inst.fps,
-                  "quality": roblox_data.read_quality(inst.app_data) or 0}
-        if inst.runtime == "sober":  # Nightcap has no such setting
-            set_low_resource(name, True)
-        inst.apply_fps(30)
-        roblox_data.write_quality(inst.app_data, 1)
-        inst.update(macro_mode=True, before_macro_mode=before)
-    else:
-        before = inst.meta["before_macro_mode"]
-        if inst.runtime == "sober":
-            set_low_resource(name, before.get("low", False))
-        inst.apply_fps(before.get("fps", -1))
-        roblox_data.write_quality(inst.app_data, before.get("quality", 0))
-        inst.update(macro_mode=False, before_macro_mode={})
+    before = old.get("before_macro_mode")
+    before = before if isinstance(before, dict) else {}
+    if inst.runtime == "sober":
+        set_low_resource(inst.name, bool(before.get("low")))
+    inst.apply_fps(before.get("fps", -1))
+    roblox_data.write_quality(inst.app_data, before.get("quality", 0))
+    inst.update(macro_mode=False, before_macro_mode={})
 
 
 def clear_cache(name):
@@ -673,11 +627,9 @@ def set_separate_desktop(name, on):
         inst.require_closed().update(separate_desktop=on)
 
 
-def play(name, separate, macro, uri=None):
+def play(name, separate, uri=None):
     """Start an instance in a chosen way, and remember that way for next time."""
     set_separate_desktop(name, separate)
-    if separate:
-        Instance(name).update(start_macro=macro)
     run(name, uri)
 
 
@@ -685,10 +637,10 @@ def start_desktop(name):
     desktop.start(Instance(name).require())
 
 
-def view_desktop(name, screen="main"):
+def view_desktop(name):
     inst = Instance(name).require()
     desktop.start(inst)
-    desktop.view(inst, screen)
+    desktop.view(inst)
 
 
 def stop_desktop(name):
@@ -697,78 +649,6 @@ def stop_desktop(name):
     if inst.pid and inst.meta["separate_desktop"]:
         stop(name)
     desktop.stop(inst)
-
-
-def macro_installed():
-    return any((Path(base) / "app" / MACRO_ID).is_dir() for base in (
-        os.environ.get("FLATPAK_USER_DIR") or data_home() / "flatpak", "/var/lib/flatpak"))
-
-
-def macro_running(inst):
-    """Return whether Revolution Macro is open on the instance's desktop."""
-    try:
-        inode = (desktop.folder(inst) / "macro.lock").stat().st_ino
-        # Trying the lock instead could make a macro that starts right now give up.
-        locks = Path("/proc/locks").read_text()
-    except OSError:
-        return False
-    return re.search(rf"FLOCK .*:{inode} ", locks) is not None
-
-
-def start_macro(name):
-    """Start Revolution Macro on the instance's desktop, unless it is already running there.
-
-    It has to run there, because it clicks and captures on whichever desktop it is on. Its
-    window has a screen to itself, which is shown as a window on the user's desktop.
-    """
-    if not macro_installed():
-        raise Error("Revolution Macro is not installed")
-    inst = Instance(name).require()
-    if not inst.meta["separate_desktop"]:
-        raise Error(f"turn on {name}'s separate desktop first")
-    # Both use one pointer and keyboard, so the user's input is dropped while the macro plays.
-    cmd = [*host_name_prefix(inst), *MACRO[:-1], *start_bridge(inst), MACRO[-1]]
-    macro = desktop.lock_command(inst, macro_data.log_folder(inst), macro_data.STARTED,
-                                 macro_data.STOPPED, cmd)
-    # The macro holds macro.lock for as long as it runs.
-    run_on_desktop(name, ["flock", "--nonblock", "--conflict-exit-code", "0",
-                          str(desktop.folder(inst) / "macro.lock"), *macro])
-    desktop.move_to_side(inst, "Revolution Macro")
-    if not desktop.viewing(inst, "side"):
-        desktop.view(inst, "side")
-
-
-def host_name_prefix(inst):
-    """Command prefix giving a process the instance's name as its computer name.
-
-    The macro makes its name on a relay from the computer, the user and the account. It cannot be
-    edited, and a relay refuses a second macro with the same one.
-    """
-    code = ("import os, socket, sys; socket.sethostname(sys.argv[1]); "
-            "os.execvp(sys.argv[2], sys.argv[2:])")
-    return ["unshare", "--user", "--map-root-user", "--uts", sys.executable, "-c", code, inst.name,
-            # Setting it needs root. Map back, or Flatpak rejects the user.
-            "unshare", "--user", f"--map-user={os.getuid()}", f"--map-group={os.getgid()}", "--"]
-
-
-def start_bridge(inst):
-    """Let the macro open its own game. Returns the sandbox options it needs for that.
-
-    The process ends with the desktop, and a second one for the same desktop ends at once.
-    """
-    import macro_bridge  # it imports this file
-    desktop.start(inst)
-    with open(desktop.folder(inst) / "programs.log", "a") as log:
-        proc = subprocess.Popen([sys.executable, "-B", macro_bridge.__file__, inst.name],
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                start_new_session=True)
-    sock, deadline = macro_bridge.folder(inst) / "bridge.sock", time.monotonic() + 5
-    while not desktop.accepts(sock):
-        if proc.poll() or time.monotonic() > deadline:
-            raise Error("the macro's connection to the game did not start. "
-                        f"See {desktop.folder(inst) / 'programs.log'}")
-        time.sleep(0.05)
-    return macro_bridge.sandbox_options(inst)
 
 
 def run_on_desktop(name, command):
@@ -819,8 +699,7 @@ def desktop_command(action, name, command=None):
     elif action in ("on", "off"):
         set_separate_desktop(name, action == "on")
     else:
-        {"start": start_desktop, "view": view_desktop, "stop": stop_desktop,
-         "macro": start_macro}[action](name)
+        {"start": start_desktop, "view": view_desktop, "stop": stop_desktop}[action](name)
 
 
 def main(argv=None):
@@ -855,7 +734,6 @@ def main(argv=None):
                          ("off", "run the instance on your desktop"),
                          ("start", "start the desktop"), ("view", "show the desktop in a window"),
                          ("stop", "close the desktop and everything on it"),
-                         ("macro", "start Revolution Macro on the desktop"),
                          ("exec", "run a program on the desktop")):
         a = actions.add_parser(action, help=text)
         a.add_argument("name")

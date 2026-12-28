@@ -39,8 +39,6 @@ version of Roblox.
 |---|---|
 | Ready | Set up and not running |
 | Running | Running now |
-| Macro playing | Revolution Macro is playing, so your input to the game is blocked |
-| Picture frozen | The macro is playing, but the picture has not changed for a minute |
 | Needs setup | Never got past the first start |
 | Closed unexpectedly | Ended without a normal exit. Open the instance to see why, with **View Log** |
 
@@ -49,8 +47,8 @@ Hold the pointer over a card to see its full names and notes.
 ## Ways to play
 
 **Play** starts an instance the way you chose last. The arrow beside it has the other ways: in a
-normal window, on a separate desktop, with Revolution Macro, or joining a Roblox link. While the
-instance runs, the arrow also offers to view its desktop, open the macro or restart the game.
+normal window, on a separate desktop, or joining a Roblox link. While the instance runs, the arrow also
+offers to view its desktop or restart the game.
 
 ## Sound
 
@@ -65,8 +63,7 @@ appear behind the arrow. A private server link lets anyone join, so they are nev
 **Report Problem…** in the instance page's menu saves a zip file with logs, settings and two
 pictures of the game. Make it while the problem is there. Login details, names and links are taken
 out of the text, but the pictures show whatever is on the game's screen, so look at them before you
-share it. Nothing is sent. If the picture freezes while the macro plays, Intoxicated saves one by
-itself as `last-freeze.zip` in the instance's folder.
+share it. Nothing is sent.
 
 `intoxicated check` shows which needed programs are missing.
 
@@ -77,9 +74,6 @@ Click a card to open an instance. Stop it before changing its settings.
 - **Frame rate limit:** Roblox's own *Maximum Frame Rate*. New instances inherit it, but
   only from their second start, because Roblox creates its settings file during the
   first. You can also change it in Roblox's in-game menu.
-- **Macro performance mode:** the lowest graphics and 30 FPS, as Revolution Macro looks at the game
-  30 times a second at most by default. The desktop also draws at 30 FPS and previews update less
-  often. Turning it off puts your earlier settings back. Do that if the macro misses things.
 - **Low-resource mode**, only for Sober: switches to performance graphics and restores your earlier
   choice when turned off.
 - **Apply to All:** copies the frame rate limit to every other stopped instance, and Sober's settings to
@@ -102,29 +96,13 @@ while you are not looking at it.
 - A **live picture** of the desktop replaces the avatar on the card and appears on the instance
   page. Click it to see it as large as the app's window. **Save Screenshot** is in the page's menu.
 - **Hide Preview**, the button on the picture, turns the pictures off for that instance and saves the
-  work of making them. **Live previews** in Preferences does so for all of them. An instance without
-  pictures cannot show "Picture frozen".
+  work of making them. **Live previews** in Preferences does so for all of them.
 - **Stop** beside View closes everything on the desktop, including the game. The main Stop button
   only stops the game, and the desktop keeps using memory. A bar at the top of the window then
   offers to stop it.
-- **Also start Revolution Macro** appears if that program is installed. Play then opens it on
-  the same desktop and shows its window as a separate window on yours. Close that window
-  whenever you like; the macro keeps running, and **View** beside the option shows it again.
-  You start the macro itself there. While it plays, your mouse and keyboard do nothing in the
-  game's window. The macro's window always works: you have a pointer of your own there, apart from
-  the one that plays. Press Stop or F3 to take over; F1 to F3 work in both windows. Pausing does
-  not unlock the game. Macros can get an account moderated.
-  - Press Start in the macro and it opens the game itself if it is closed or on Roblox's home
-    page. It also closes and reopens this instance's game to change servers or rejoin.
-  - If you stop the game in Intoxicated, the macro cannot open it again until you press Start in the
-    macro or Play here.
-- **Macro session** shows how long the macro has played, how often it changed servers and its last
-  error. You get a notification when it stops by itself or cannot open the game.
-- **Copy Macro Settings To…**, in the page's menu, copies the macro's settings to another instance,
-  without sign-ins, tokens or webhooks. The old settings stay in a file beside them.
-- **Desktop size** 1280 × 720 is lighter. Whether the macro recognises the game at that size is
-  not tested, so go back to 1920 × 1080 if it misses things.
+- **Desktop size** 1280 × 720 is lighter than 1920 × 1080.
 - **Show All Desktops**, in the main window's header, appears when two or more desktops are open.
+- There is no shared clipboard, so you cannot paste into the window that View opens.
 - Stop the desktop before renaming or deleting the instance, or changing the option.
 - If programs are missing, the option is greyed out and the command to install them is below it.
 
@@ -210,7 +188,7 @@ share it. The file on disk, `output.log`, is not filtered.
 | Sober closes after one to four minutes, and its log ends with `SL_RESULT_SUCCESS` | Another Sober was running. Use Nightcap for one of them; see [Architecture](architecture.md#why-only-one-sober-can-run) |
 | "already uses Sober" | Only one Sober can run. Stop the other one, or change this instance to Nightcap |
 | "pasta is not installed" | Install the `passt` package |
-| Bee Swarm Simulator stays on "Loading..." | It saw no mouse while it loaded. Join again and keep moving the mouse until the game shows. With Revolution Macro, Intoxicated does this itself |
+| Bee Swarm Simulator stays on "Loading..." | It saw no mouse while it loaded. Join again and keep moving the mouse over the game until it shows |
 | Nightcap or Sober did not start | Read the message, then the instance's log |
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
@@ -220,3 +198,10 @@ share it. The file on disk, `output.log`, is not filtered.
 
 Do not use `flatpak kill` on instances with Sober. Flatpak records the wrong process number for them. Use
 Stop.
+
+## Revolution Macro
+
+Support for it is in a separate version,
+[Intoxicated-Revolution](https://github.com/rufss14/Intoxicated-Revolution). It uses the same instances and
+installs in place of this one, and the other way round. Logins and macro options are kept. If **Macro
+performance mode** was on, the first start here puts your earlier frame rate and graphics back.

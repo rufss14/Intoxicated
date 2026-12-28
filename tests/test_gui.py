@@ -445,13 +445,6 @@ class Driver:
         yield lambda: core.Instance("main").meta["separate_desktop"] and not window.busy
         assert page.desktop_row.get_visible()
         assert not page.stop_button.get_visible()  # it is not running
-        assert not page.macro.get_visible()  # it is not installed
-        (Path(os.environ["HOME"]) / ".local/share/flatpak/app" / core.MACRO_ID).mkdir(parents=True)
-        os.environ.pop("FLATPAK_USER_DIR", None)
-        window.refresh()
-        assert page.macro.get_visible()
-        page.macro.set_active(True)
-        assert core.Instance("main").meta["start_macro"]
         assert core.Instance("main").fps == 240
 
         # the page puts an unexpected end and an open desktop first, and locks what they block
@@ -462,9 +455,7 @@ class Driver:
         assert page.problems.get_visible()
         assert page.problem_rows[0].get_title() == "Nightcap could not go online"
         assert not page.desktop.get_sensitive()
-        assert page.macro_button.get_visible()
-        (self.desktop.folder(core.Instance("main")) / "side.sock").touch()
-        # a live picture, which counts as frozen only while the macro plays
+        # a live picture
         pixels = b"\x30\x70\x20\0" * (1920 * 1080)
         sizes = set()
 
@@ -482,12 +473,6 @@ class Driver:
         self.desktop.Preview = Preview
         yield lambda: page.preview_row.get_visible()
         assert window.previews.textures["main"].get_width() == 960
-        data = window.data["main"]
-        data.pid, data.still = 1, 90
-        assert data.status[0] == "Running"
-        data.playing = True
-        assert "frozen" in data.status[0]
-        data.pid, data.still, data.playing = None, 0, False
         yield 400
         self.shot("edit-preview")
         card = window.cards["main"]
@@ -515,13 +500,9 @@ class Driver:
         assert big.mute.get_active() and core.Instance("main").meta["muted"]
         window.nav.pop()
         yield lambda: window.nav.get_visible_page() is page
-        # all desktops at once, and what the macro did
-        logs = core.macro_data.log_folder(core.Instance("main"))
-        logs.mkdir(parents=True)
-        (logs / "2026.log").write_text("INFO: Starting Macro\nINFO: Hopping Server\n"
-                                       "ERROR: Detection Failed: Red Cannon\n")
+        # all desktops at once
         self.open_desktop("alt")
-        assert window.wall_button.get_visible() and "1 server change" in page.session.get_subtitle()
+        assert window.wall_button.get_visible()
         window.wall_button.emit("clicked")
         wall = window.nav.get_visible_page()
         yield lambda: all(p.get_paintable() for _, p, _ in wall.pictures.values())
@@ -533,16 +514,14 @@ class Driver:
         self.respond()
         yield lambda: not window.data["alt"].desktop and not window.busy
         yield lambda: window.nav.get_visible_page() is page
-        yield 400
-        self.shot("edit-session")
         window.set_prefs(previews=False)
         window.refresh()
         assert not page.preview_row.get_visible()
         window.set_prefs(previews=True)
-        page.macro_button.emit("clicked")
+        page.view_button.emit("clicked")
         viewed = Path(os.environ["HOME"]) / "viewed"
         yield lambda: viewed.exists() and not window.busy
-        assert "main/side.sock" in viewed.read_text()
+        assert "main/vnc.sock" in viewed.read_text()
         yield 200
         self.shot("edit-page")
         page.stop_button.emit("clicked")
@@ -551,7 +530,7 @@ class Driver:
         assert page.desktop.get_sensitive() and not page.stop_button.get_visible()
         # the Play menu offers what is possible now, and remembers the way that was picked
         enabled = lambda key: page.button.group.lookup_action(key).get_enabled()
-        assert enabled("normal") and enabled("separate") and enabled("with-macro")
+        assert enabled("normal") and enabled("separate")
         assert not enabled("view") and not enabled("restart") and not enabled("stop-all")
         page.button.group.activate_action("link", None)
         self.find(self.dialog, self.Adw.EntryRow).set_text("https://example.com")
@@ -567,17 +546,6 @@ class Driver:
         yield 400
         self.shot("edit-menu")
         page.button.button.popdown()
-        # performance mode changes the other settings, so the page opens again
-        page.macro_mode.set_active(True)
-        yield lambda: core.Instance("main").meta["macro_mode"] and not window.busy
-        page = window.nav.get_visible_page()
-        assert core.Instance("main").fps == 30 and not page.fps_row.get_sensitive()
-        yield 300
-        self.shot("edit-macro-mode")
-        page.macro_mode.set_active(False)
-        yield lambda: not core.Instance("main").meta["macro_mode"] and not window.busy
-        page = window.nav.get_visible_page()
-        assert core.Instance("main").fps == 240
         core.save_link("main", "Hive server", "roblox://placeId=1")
         window.refresh()
         assert page.button.links_menu.get_n_items() == 1

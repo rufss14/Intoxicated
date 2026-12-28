@@ -4,7 +4,6 @@
     python3 tests/screenshots.py --screenshots docs/images
 Needs what test_gui.py needs, and grim. The live previews show our own logo.
 """
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -41,20 +40,15 @@ class Driver(test_gui.Driver):
         self.shot = lambda name: None
         self.Adw.StyleManager.get_default().set_color_scheme(self.Adw.ColorScheme.FORCE_DARK)
         yield from self.welcome()
-        macro = Path(os.environ["HOME"]) / ".local/share/flatpak/app" / self.core.MACRO_ID
-        macro.mkdir(parents=True)  # makes its option appear
-        os.environ.pop("FLATPAK_USER_DIR", None)
         picture = self.picture()
         self.desktop.Preview = lambda inst: mock.Mock(read=lambda halvings=0: picture)
         self.fake("main", "builder", colour="blue")
-        self.fake("hive", "beekeeper", colour="yellow", separate_desktop=True, start_macro=True)
+        self.fake("hive", "beekeeper", colour="yellow", separate_desktop=True)
         self.fake("trading", "trader", colour="purple", notes="Trading account")
         self.fake("new", ready=False)
-        self.core.start_macro = lambda name: None  # there is no real macro here
         self.open_desktop("hive")
         self.window.start_many(["hive", "main"])
         yield self.running("hive", "main")
-        (self.desktop.folder(self.core.Instance("hive")) / "locked").touch()
         self.window.fullscreen()
         yield lambda: "hive" in self.window.previews.textures
         yield 2500  # usage figures need two readings

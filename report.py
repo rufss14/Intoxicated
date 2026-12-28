@@ -11,7 +11,6 @@ import zlib
 from pathlib import Path
 
 import desktop
-import macro_data
 import roblox_data
 import sober
 
@@ -67,9 +66,8 @@ def summary(inst):
     lines = [time.strftime("%Y-%m-%d %H:%M:%S"), f"Linux {platform.release()}",
              f"Session: {os.environ.get('XDG_CURRENT_DESKTOP', '')}", f"Settings: {kept}",
              f"Game running: {bool(inst.pid)}. Desktop running: {desktop.running(inst)}. "
-             f"Macro playing: {desktop.lock_active(inst)}. Size: {state.get('size')}"]
+             f"Size: {state.get('size')}"]
     lines.append(output("flatpak", "info", sober.APP_ID))
-    lines.append(output("flatpak", "info", macro_data.MACRO_ID))
     lines.append(output("pacman", "-Q", *PACKAGES))
     lines.append(output("free", "-m"))
     lines.append(output("ps", "-u", str(os.getuid()), "-o", "pid,pcpu,rss,stat,etime,comm",
@@ -82,10 +80,6 @@ def make(inst, path):
     clean, here = cleaner(inst), desktop.folder(inst)
     logs = {"game.log": inst.log, "desktop.log": here / "desktop.log",
             "programs.log": here / "programs.log"}
-    macro = max(macro_data.log_folder(inst).glob("*.log"), key=lambda p: p.stat().st_mtime,
-                default=None)
-    if macro:
-        logs["macro.log"] = macro
     path = Path(path)
     unfinished = path.with_name(path.name + ".part")
     with open(os.open(unfinished, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:

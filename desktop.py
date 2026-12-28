@@ -72,6 +72,9 @@ OPENBOX = """<?xml version="1.0" encoding="UTF-8"?>
     <application class="Revolution-macro.bin" type="normal">
       <decor>no</decor>
     </application>
+    <application class="io.github.CoderDayton.nightcap" name="mocktail" type="normal">
+      <maximized>yes</maximized>
+    </application>
   </applications>
 </openbox_config>
 """
@@ -154,9 +157,10 @@ def contained(cmd):
 
     Flatpak moves apps to a systemd scope of their own, and some linger after their X server
     is gone, so neither can be relied on. A PID namespace cannot be left.
+    Slave, so that a program here does not hold on to the files of an Android that was stopped.
     """
     return ["unshare", "--user", "--map-current-user", "--pid", "--fork", "--kill-child=SIGKILL",
-            "--mount-proc", "--", *cmd]
+            "--propagation", "slave", "--mount-proc", "--", *cmd]
 
 
 def end(pid):
@@ -304,7 +308,7 @@ exec wayvnc --config=/dev/null --disable-resizing --max-fps={rate} --name={inst.
         gate = helper(inst, __file__, "gate", here)
         for sock, process in (("side.sock", side), ("vnc.sock", gate)):
             wait_for(lambda: accepts(here / sock), process, "programs.log")
-        helper(inst, __file__, "pointer", width, height)
+        helper(inst, __file__, "pointer", here, width, height)
         helper(inst, __file__, "preview", here, width, height)
         save_state(inst, state(inst) | {"ready": True})
     except BaseException:
@@ -337,13 +341,18 @@ class PointerKeeper:
 
     Sober ignored short key presses while the pointer was outside its window. The user has a
     pointer of their own there, so this one only gets there if a program moves it.
+
+    Revolution Macro clicks away a message about friends, and leaves the pointer on the game's honey
+    counter. The tooltip there covers the hive's prompt, so the macro cannot tell that it has a
+    hive, and walks into walls looking for one.
     """
+    COUNTER = 869, 44  # where it clicks, on a screen of 1920x1080
 
     def __init__(self, width, height, idle=0.25):
-        self.width = width
+        self.width, self.height = width, height
         self.idle, self.home, self.last, self.since = idle, (width // 2, height // 2), None, 0
 
-    def step(self, position, pressed, now):
+    def step(self, position, pressed, now, playing=False):
         """Return where to put the pointer, or None to leave it alone."""
         if position[0] < self.width:
             self.home = position
@@ -351,10 +360,15 @@ class PointerKeeper:
             self.last, self.since = position, now
         elif position[0] >= self.width and now - self.since >= self.idle:
             return self.home
+        elif self.on_counter(position) and playing and now - self.since >= 1:  # it has clicked
+            return self.width // 2, self.height // 2
         return None
 
+    def on_counter(self, position):
+        return self.width == 1920 and all(abs(a - b) <= 3 for a, b in zip(position, self.COUNTER))
 
-def keep_pointer(width, height):
+
+def keep_pointer(here, width, height):
     """Run a PointerKeeper on $DISPLAY until its X server ends, which ends this process too."""
     x11 = ctypes.CDLL("libX11.so.6")
     x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -370,7 +384,8 @@ def keep_pointer(width, height):
         x11.XQueryPointer(display, root, ctypes.byref(window), ctypes.byref(window),
                           ctypes.byref(x), ctypes.byref(y), ctypes.byref(unused),
                           ctypes.byref(unused), ctypes.byref(buttons))
-        target = keeper.step((x.value, y.value), bool(buttons.value & 0x1f00), time.monotonic())
+        target = keeper.step((x.value, y.value), bool(buttons.value & 0x1f00), time.monotonic(),
+                             (here / "locked").exists())
         if target:
             x11.XWarpPointer(display, ctypes.c_ulong(0), root, 0, 0, 0, 0, *target)
             x11.XFlush(display)
@@ -742,8 +757,10 @@ def view(inst, screen="main"):
     # local socket pass 2.1 GB/s, which overflows it, and the picture then freezes for good.
     # Without the last two options it shows an error when the desktop is stopped.
     # The macro's window sends no pointer shape, so there the user sees their own.
-    shape = ["-AlwaysCursor=1", "-CursorType=System"] if screen == "side" else []
-    proc = subprocess.Popen(["vncviewer", *shape, "-RemoteResize=0", "-Shared=1", "-SendClipboard=0",
+    # Only there can the user paste: side_screen.py keeps the clipboard until they do.
+    own = (["-AlwaysCursor=1", "-CursorType=System", "-SendClipboard=1", "-SendPrimary=0"]
+           if screen == "side" else ["-SendClipboard=0"])
+    proc = subprocess.Popen(["vncviewer", *own, "-RemoteResize=0", "-Shared=1",
                              "-AcceptClipboard=0", "-AutoSelect=0", "-PreferredEncoding=Tight",
                              "-PointerEventInterval=0", "-ReconnectOnError=0",
                              "-AlertOnFatalError=0", str(sock)],
@@ -760,7 +777,7 @@ if __name__ == "__main__":
     # Helpers that run on the desktop itself, and end with it.
     task, *rest = sys.argv[1:]
     if task == "pointer":
-        keep_pointer(*map(int, rest))
+        keep_pointer(Path(rest[0]), *map(int, rest[1:]))
     elif task == "gate":
         gate(Path(rest[0]))
     elif task == "preview":

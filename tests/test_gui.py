@@ -24,6 +24,11 @@ echo "$*" >> "$HOME/calls"
 [ -e "$HOME/crash" ] && { sleep 2; echo boom; exit 1; }
 exec sleep 120
 """
+FAKE_NIGHTCAP = """#!/bin/sh
+echo "nightcap $*" >> "$HOME/calls"
+ls "$XDG_RUNTIME_DIR" > "$HOME/runtime-folder"
+exec sleep 120
+"""
 FAKE_VIEWER = """#!/bin/sh
 echo "$*" >> "$HOME/viewed"
 """
@@ -55,6 +60,8 @@ def start(name, tmp, screenshots):
     (tmp / "home").mkdir()
     (tmp / "bin/flatpak").write_text(FAKE_FLATPAK)
     (tmp / "bin/flatpak").chmod(0o755)
+    (tmp / "bin/mocktail").write_text(FAKE_NIGHTCAP)
+    (tmp / "bin/mocktail").chmod(0o755)
     (tmp / "bin/vncviewer").write_text(FAKE_VIEWER)
     (tmp / "bin/vncviewer").chmod(0o755)
     command = [sys.executable, "-B", str(Path(__file__).resolve()), "--inside", name]
@@ -110,6 +117,8 @@ class Driver:
         self.desktop.folder = lambda inst: runtime / inst.name  # not beside the user's desktops
         self.desktop.accepts = lambda path: True  # a real desktop would be started otherwise
         self.desktop.TOOLS = {"sway": "sway"}  # so the result does not depend on this computer
+        self.core.other_sober = lambda: False  # the user's may be open
+        gui.android.default_folder = lambda: Path(os.environ["HOME"]) / "waydroid"
         self.Adw, self.GLib, self.Graphene, self.Gsk, self.Gtk = Adw, GLib, Graphene, Gsk, Gtk
         self.scenario, self.screenshots = scenario, screenshots
         self.failed = True
@@ -168,14 +177,17 @@ class Driver:
 
     def fake(self, name, account=None, ready=True, **meta):
         self.core.create(name)
+        meta = {"runtime": "sober"} | meta  # new ones use Nightcap
         inst = self.core.Instance(name)
         app_data = inst.sober / "data/sober/appData"
         (app_data / "LocalStorage").mkdir(parents=True)
         inst.config.parent.mkdir(parents=True, exist_ok=True)
         inst.config.write_text('// comment\n{"use_opengl": false}')
         if ready:
-            (inst.home / self.core.SETUP_MARKER).touch()
-            (inst.sober / self.data.FPS_FILE).write_text('<int name="FramerateCap">-1</int>')
+            for marker in (self.core.SETUP_MARKER, self.core.nightcap.SETUP_MARKER):
+                (inst.home / marker).parent.mkdir(parents=True, exist_ok=True)
+                (inst.home / marker).touch()
+            (app_data / self.data.FPS_FILE).write_text('<int name="FramerateCap">-1</int>')
         if account:
             (app_data / "LocalStorage/appStorage.json").write_text(json.dumps(
                 {"UserId": "1", "Username": account, "DisplayName": account.title()}))
@@ -266,6 +278,9 @@ class Driver:
         self.fake("other", ready=False)
         (self.fake("broken").home / "crash").touch()
         window.refresh()
+        # Several at once, which the fake Sober can do. The real rule comes at the end.
+        rule, core.require_free = core.require_free, lambda inst: None
+        split, core.startable = core.startable, lambda names: (names, [])
         assert self.status("main") == "Ready" and self.status("other") == "Needs setup"
         assert window.data["main"].account_text == "Builder (@builder)"
 
@@ -354,6 +369,36 @@ class Driver:
         subprocess.Popen(["busctl", "--user", "call", app.tray.name, "/MenuBar",
                           "com.canonical.dbusmenu", "Event", "isvu",
                           str(labels.index("Stop main") + 1), "clicked", "s", "", "0"])
+        yield self.running()
+
+        # only one Sober may run, and the message names the way out
+        core.require_free, core.startable = rule, split
+        core.Instance("alt").update(separate_desktop=False)
+        window.refresh()
+        window.start_together(["alt", "main"])
+        yield self.running("alt")
+        window.toggle("main")
+        yield lambda: self.dialog and not window.busy
+        assert "with Nightcap" in self.dialog.get_body(), self.dialog.get_body()
+        self.dialog.force_close()
+
+        # but Nightcap runs beside it, any number of times, and sees nothing of the others
+        for name in ("cap1", "cap2"):
+            self.fake(name, runtime=core.default_runtime())
+        window.refresh()
+        window.start_together(["cap1", "cap2"])
+        yield self.running("alt", "cap1", "cap2")
+        for name in ("cap1", "cap2"):
+            home = core.Instance(name).home
+            yield (home / "runtime-folder").exists
+            assert (home / "calls").read_text() == "nightcap --play\n"
+            seen = set((home / "runtime-folder").read_text().split())
+            assert seen <= {"bus", "pulse", "pipewire-0", "discord-ipc-0",
+                            os.environ["WAYLAND_DISPLAY"]}, seen
+        yield 300
+        self.shot("launch-nightcap")
+        for name in ("alt", "cap1", "cap2"):
+            window.toggle(name)
         yield self.running()
         app.tray.visible = lambda: True
         assert app.hide_to_tray(window) and not window.get_visible()
@@ -552,6 +597,56 @@ class Driver:
         yield 300
         self.shot("edit-link")
         self.dialog.force_close()
+        yield lambda: not self.dialog
+        # Waydroid: the page hides what belongs to Sober, and playing asks what it has to know
+        android = self.gui.android
+        android.missing, android.needs_setup = lambda: "", lambda: True
+        android.session_running = lambda: False  # the user's may be
+        page.runtime.set_selected(2)
+        yield lambda: core.Instance("main").waydroid and not window.busy
+        page = window.nav.get_visible_page()
+        assert not page.settings_group.get_visible() and not page.desktop.get_visible()
+        assert page.setup_row.get_visible() and window.data["main"].status[0] == "Needs setup"
+        yield 300
+        self.shot("edit-waydroid")
+        android.setup = lambda: setattr(android, "needs_setup", lambda: False)
+        (android.default_folder() / "data").mkdir(parents=True)
+        played, play = [], core.play
+        core.play = lambda *args: played.append(args)
+        window.toggle("main")
+        assert self.dialog.get_heading() == "Set up Waydroid?"
+        self.respond()
+        yield lambda: self.dialog and "Which Android" in self.dialog.get_heading()
+        yield 300
+        self.shot("edit-android")
+        self.dialog.emit("response::adopt", "adopt")
+        self.dialog.force_close()
+        yield lambda: played and not window.busy
+        assert played == [("main", True, True, None, "waydroid")], played
+        assert android.has_android(core.Instance("main"))
+        assert not android.default_folder().exists() and not page.setup_row.get_visible()
+        # a second one asks to stop the first
+        other = core.Instance("alt")
+        other.pid_file.write_text(f"{os.getpid()} {core.start_time(os.getpid())}")
+        other.update(runtime="waydroid")
+        window.refresh()
+        window.play_waydroid("main", False)
+        assert self.dialog.get_heading() == "Stop alt?"
+        self.dialog.force_close()
+        other.pid_file.unlink()
+        other.update(runtime="sober")
+        core.play = play
+        page.runtime.set_selected(0)
+        yield lambda: core.Instance("main").nightcap and not window.busy
+        page = window.nav.get_visible_page()
+        page.update(window.data["main"])
+        assert page.settings_group.get_visible() and page.fps_row.get_visible()
+        assert not page.graphics_row.get_visible() and not page.low.get_visible()
+        yield 300
+        self.shot("edit-nightcap")
+        page.runtime.set_selected(1)
+        yield lambda: core.Instance("main").meta["runtime"] == "sober" and not window.busy
+        page = window.nav.get_visible_page()
         yield lambda: not self.dialog
         page.ask_apply_all()
         self.respond()

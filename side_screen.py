@@ -8,6 +8,7 @@ This replaced x0vncserver, which has only the main pointer, and which crashed af
 ("xcb_xlib_threads_sequence_lost"), so that the macro's window vanished.
 """
 import ctypes
+import select
 import socket
 import struct
 import sys
@@ -159,15 +160,104 @@ class Seat:
             return data
 
 
+class SelectionRequest(ctypes.Structure):
+    """XSelectionRequestEvent: a program asks for the clipboard."""
+    _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
+                *((n, c_ulong) for n in ("owner", "requestor", "selection", "target", "property",
+                                         "time"))]
+
+
+class SelectionNotify(ctypes.Structure):
+    """XSelectionEvent: the answer to a SelectionRequest."""
+    _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
+                *((n, c_ulong) for n in ("requestor", "selection", "target", "property", "time"))]
+
+
+class Event(ctypes.Union):
+    _fields_ = [("type", c_int), ("request", SelectionRequest), ("notify", SelectionNotify),
+                ("pad", c_long * 24)]
+
+
+class Clipboard:
+    """Gives the desktop's programs text that the user pastes.
+
+    It has a connection of its own, as a program can ask for the text at any time.
+    """
+    LIMIT = 200_000  # bytes. More would not fit in one X request
+
+    def __init__(self):
+        self.x11, self.lock, self.text = ctypes.CDLL("libX11.so.6"), threading.Lock(), b""
+        for name, result in (("XOpenDisplay", c_void_p), ("XDefaultRootWindow", c_ulong),
+                             ("XCreateSimpleWindow", c_ulong), ("XInternAtom", c_ulong)):
+            getattr(self.x11, name).restype = result
+        self.display = c_void_p(self.x11.XOpenDisplay(None))
+        if not self.display:
+            raise SystemExit("could not open the desktop's display")
+        root = c_ulong(self.x11.XDefaultRootWindow(self.display))
+        self.window = c_ulong(self.x11.XCreateSimpleWindow(self.display, root, 0, 0, 1, 1, 0,
+                                                           c_ulong(0), c_ulong(0)))
+        self.clipboard, self.targets, self.atom, *self.kinds = (
+            self.x11.XInternAtom(self.display, name, 0) for name in
+            (b"CLIPBOARD", b"TARGETS", b"ATOM", b"UTF8_STRING", b"text/plain;charset=utf-8"))
+        self.x11.XSync(self.display, 0)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def put(self, text):
+        data = text.encode()
+        if len(data) > self.LIMIT:
+            print("the clipboard is too large to paste", file=sys.stderr, flush=True)
+            return
+        with self.lock:
+            self.text = data
+            self.x11.XSetSelectionOwner(self.display, c_ulong(self.clipboard), self.window,
+                                        c_ulong(0))
+            self.x11.XSync(self.display, 0)  # before the key press that pastes it
+            self.answer()  # XSync may have read events, and run() would not notice those
+
+    def run(self):
+        connection = self.x11.XConnectionNumber(self.display)
+        while True:
+            select.select([connection], [], [])
+            with self.lock:
+                self.answer()
+
+    def answer(self):
+        event = Event()
+        while self.x11.XPending(self.display):
+            self.x11.XNextEvent(self.display, byref(event))
+            if event.type == 30:  # SelectionRequest
+                self.reply(event.request)
+        self.x11.XFlush(self.display)
+
+    def reply(self, asked):
+        place = asked.property or asked.target  # old programs name no property
+        if asked.target == self.targets:
+            offered = (c_ulong * 3)(self.targets, *self.kinds)
+            kind, size, data, count = self.atom, 32, offered, len(offered)
+        elif asked.target in self.kinds:
+            kind, size, data, count = asked.target, 8, self.text, len(self.text)
+        else:
+            place = 0  # refused
+        if place:
+            self.x11.XChangeProperty(self.display, c_ulong(asked.requestor), c_ulong(place),
+                                     c_ulong(kind), size, 0, data, count)
+        event = Event(notify=SelectionNotify(31, 0, 1, self.display, asked.requestor,
+                                             asked.selection, asked.target, place, asked.time))
+        self.x11.XSendEvent(self.display, c_ulong(asked.requestor), 0, c_long(0), byref(event))
+
+
 class Viewer(desktop.InputFilter):
     """One connected viewer. Its input goes to the seat, so there is nothing to pass on."""
     SHIFTS = {0xffe1, 0xffe2}
+    CONTROLS = {0xffe3, 0xffe4}
+    INSERT = 0xff63
 
-    def __init__(self, seat, client, used=None):
+    def __init__(self, seat, client, used=None, clipboard=None):
         super().__init__(lambda: False)
         self.seat, self.client, self.used = seat, client, used
         self.held, self.pressed, self.wants, self.full, self.cursor = {}, 0, False, True, False
         self.wake = threading.Condition()
+        self.clipboard, self.copied = clipboard, None
 
     def filter(self, message):
         kind = message[0]
@@ -185,12 +275,31 @@ class Viewer(desktop.InputFilter):
                         else struct.unpack(">2xHI4x", message)))
         elif kind == 5:
             self.point(message[1] & 0x7f, *struct.unpack_from(">HH", message, 2))
+        elif kind == 6 and struct.unpack_from(">i", message, 4)[0] >= 0:
+            self.copied = message[8:].decode("latin-1")  # what the protocol uses
         return b""
+
+    def paste(self):
+        """Pass on what the user copied. Only now, because the viewer sends everything they copy,
+        such as passwords, and any program on the desktop can read its clipboard."""
+        if self.copied and self.clipboard:
+            self.clipboard.put(self.copied)
+        self.copied = None
+
+    def check_shortcut(self, sym):
+        held = set(self.held)
+        control = held & self.CONTROLS
+        if control and sym in map(ord, "vV") or held & self.SHIFTS and sym == self.INSERT:
+            self.paste()
+        elif control and sym in map(ord, "cCxX"):
+            self.copied = None  # the macro's own text is newer
 
     def point(self, buttons, x, y):
         self.seat.move(x, y)
         if buttons:
             self.note_use()
+        if buttons & ~self.pressed & 4:  # the right button, whose menu can have Paste
+            self.paste()
         for bit in range(7):
             if (buttons ^ self.pressed) >> bit & 1:
                 self.seat.button(bit + 1, buttons >> bit & 1)
@@ -199,6 +308,7 @@ class Viewer(desktop.InputFilter):
     def type(self, down, sym):
         if down:
             self.note_use()
+            self.check_shortcut(sym)
         # Revolution Macro's hotkeys have to come from the main keyboard.
         main = sym in self.KEYS
         if not down:
@@ -283,13 +393,14 @@ class Viewer(desktop.InputFilter):
 
 
 def main(sock, title, *area):
-    seat = Seat(*map(int, area))
+    seat, clipboard = Seat(*map(int, area)), Clipboard()
     Path(sock).unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(sock)
         server.listen()
         while True:
-            viewer = Viewer(seat, server.accept()[0], Path(sock).with_name("used"))
+            viewer = Viewer(seat, server.accept()[0], Path(sock).with_name("used"),
+                            clipboard)
             threading.Thread(target=viewer.serve, args=(title.encode(),), daemon=True).start()
 
 

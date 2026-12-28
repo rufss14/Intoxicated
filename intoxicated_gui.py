@@ -20,10 +20,12 @@ try:
 except ImportError:  # GLib before 2.80
     DesktopAppInfo = Gio.DesktopAppInfo
 
+import android
 import desktop
 import intoxicated as core
 import macro_data
 import report
+import nightcap
 import sober_data
 from tray import Tray
 
@@ -91,6 +93,8 @@ class Data:
     def __init__(self, inst, busy, previous):
         self.inst, self.name, self.busy = inst, inst.name, busy
         self.pid, self.ready, self.meta = inst.pid, inst.ready, inst.meta
+        self.runtime = self.meta["runtime"]
+        self.waydroid, self.nightcap = self.runtime == "waydroid", self.runtime == "nightcap"
         self.desktop = desktop.running(inst)
         self.macro_open = self.desktop and core.macro_running(inst)
         self.playing = self.desktop and desktop.lock_active(inst)  # Revolution Macro is playing
@@ -106,13 +110,13 @@ class Data:
 
     @classmethod
     def read_account(cls, inst):
-        path = inst.sober / "data/sober/appData/LocalStorage/appStorage.json"
+        path = inst.app_data / "LocalStorage/appStorage.json"
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
             return None
         if cls.accounts.get(path, (None,))[0] != mtime:
-            cls.accounts[path] = mtime, sober_data.account(inst.sober)
+            cls.accounts[path] = mtime, sober_data.account(inst.app_data)
         return cls.accounts[path][1]
 
     @property
@@ -290,19 +294,24 @@ class PlayButton(Adw.Bin):
             return lambda: window.work(self.data.name, label, func, *args)
         for section in (
                 (("normal", "Play in a Normal Window",
-                  work("Starting Sober…", core.play, False, False)),
+                  work("Starting…", core.play, False, False)),
                  ("separate", "Play on a Separate Desktop",
-                  work("Starting Sober…", core.play, True, False)),
+                  work("Starting…", core.play, True, False)),
                  ("with-macro", "Play with Revolution Macro",
-                  work("Starting Sober…", core.play, True, True)),
+                  work("Starting…", core.play, True, True)),
+                 ("waydroid", "Play on Waydroid",
+                  lambda: window.play_waydroid(self.data.name, False)),
+                 ("waydroid-macro", "Play on Waydroid with Revolution Macro",
+                  lambda: window.play_waydroid(self.data.name, True)),
                  ("link", "Join with a Link…", lambda: window.ask_link(self.data.name))),
                 (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),
                  ("view-macro", "View Macro", work("Opening macro…", core.view_desktop, "side")),
-                 ("macro", "Start Revolution Macro", work("Starting macro…", core.start_macro))),
+                 ("macro", "Start Revolution Macro", work("Starting macro…", core.start_macro)),
+                 ("android", "Show Android", work("Opening Android…", core.show_android))),
                 (("mute", "Mute Game", lambda: window.set_muted(self.data.name, True)),
                  ("unmute", "Unmute Game", lambda: window.set_muted(self.data.name, False))),
-                (("restart", "Restart Sober", work("Restarting…", core.restart)),
-                 ("stop-all", "Stop Sober and Desktop…",
+                (("restart", "Restart Game", work("Restarting…", core.restart)),
+                 ("stop-all", "Stop Game and Desktop…",
                   lambda: window.ask_stop_desktops([self.data.name])))):
             part = Gio.Menu()
             for key, label, callback in section:
@@ -336,12 +345,14 @@ class PlayButton(Adw.Bin):
         self.group.lookup_action("join").set_enabled(not data.busy)
         for key, enabled in (
                 ("normal", idle and not data.desktop), ("separate", idle and able),
-                ("with-macro", idle and able and macro), ("link", not data.busy),
+                ("with-macro", idle and able and macro), ("waydroid", idle and able),
+                ("waydroid-macro", idle and able and macro),
+                ("android", running and data.waydroid), ("link", not data.busy),
                 ("view", data.desktop and not data.busy),
                 ("view-macro", data.desktop and not data.busy and data.macro_open),
                 ("macro", running and data.desktop and macro and not data.macro_open),
-                ("mute", running and not data.meta["muted"]),
-                ("unmute", running and data.meta["muted"]),
+                ("mute", running and not data.waydroid and not data.meta["muted"]),
+                ("unmute", running and not data.waydroid and data.meta["muted"]),
                 ("restart", running), ("stop-all", data.desktop and not data.busy)):
             self.group.lookup_action(key).set_enabled(bool(enabled))
 
@@ -353,7 +364,9 @@ class PlayButton(Adw.Bin):
                                    else "media-playback-start-symbolic")
         how = ""
         if data.meta["separate_desktop"] and not running:
-            how = " with Revolution Macro" if data.meta["start_macro"] else " on Its Desktop"
+            how = " on Waydroid" if data.waydroid else " on Its Desktop"
+            if data.meta["start_macro"]:
+                how = (how if data.waydroid else "") + " with Revolution Macro"
         self.button.set_tooltip_text(f"{'Stop' if running else 'Start'} {data.name}{how}")
         self.update_menu(data)
         self.set_sensitive(not data.busy)
@@ -557,6 +570,11 @@ class InstancePage(Adw.NavigationPage):
 
     def build_desktop(self, data):
         self.desktop_group = group = Adw.PreferencesGroup()
+        self.runtime = Adw.ComboRow(title="Run with", model=Gtk.StringList.new(
+            [*core.RUNTIMES.values()]), selected=[*core.RUNTIMES].index(data.runtime))
+        self.runtime.connect("notify::selected", self.change_runtime)
+        self.setup_row = button_row("Waydroid is not set up", "Asks for your password once",
+                                    "Set Up Waydroid", lambda: self.window.set_up_waydroid(self.name))
         self.desktop = Adw.SwitchRow(title="Separate desktop", active=data.meta["separate_desktop"])
         self.desktop.connect("notify::active", self.toggle_desktop)
         self.desktop_row = Adw.ActionRow()
@@ -598,7 +616,7 @@ class InstancePage(Adw.NavigationPage):
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
         self.session = Adw.ActionRow(title="Macro session", css_classes=["property"])
-        for row in (self.preview_row, self.desktop, self.macro, self.session, self.desktop_row,
+        for row in (self.preview_row, self.runtime, self.setup_row, self.desktop, self.macro, self.session, self.desktop_row,
                     self.size):
             group.add(row)
         return group
@@ -610,7 +628,7 @@ class InstancePage(Adw.NavigationPage):
         colour = colour_row(ColourPicker(data.meta["colour"], lambda c: self.save(colour=c)))
         notes = Adw.EntryRow(title="Notes", text=data.meta["notes"], show_apply_button=True)
         notes.connect("apply", lambda *_: self.save(notes=notes.get_text().strip()[:200]))
-        volume = Adw.SpinRow.new_with_range(0, 100, 10)
+        self.volume = volume = Adw.SpinRow.new_with_range(0, 100, 10)
         volume.set_title("Game volume (%)")
         volume.set_value(data.meta["volume"])
         volume.connect("notify::value", lambda r, _: self.window.set_volume(
@@ -696,7 +714,7 @@ class InstancePage(Adw.NavigationPage):
                                    "Re-copy", lambda: self.window.work(
                                        self.name, "Copying Roblox files…", core.recopy_files,
                                        message="Roblox files replaced"))
-        for row in (button_row("Log", "What Sober reported last time. Login details are hidden",
+        for row in (button_row("Log", "What was reported last time. Login details are hidden",
                                "View", lambda: self.window.show_log(self.name)),
                     self.cache_row, self.copy_row):
             group.add(row)
@@ -734,6 +752,13 @@ class InstancePage(Adw.NavigationPage):
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
         self.update_desktop(data)
+        # These belong to Sober and Nightcap. Android has its own settings.
+        for widget in (self.settings_group, self.performance_group, self.cache_row, self.copy_row,
+                       self.volume):
+            widget.set_visible(not data.waydroid)
+        # Of the settings, only the frame rate is Roblox's own. The rest are Sober's.
+        for widget in (*self.setting_rows, self.low, self.apply_all):
+            widget.set_visible(widget is self.fps_row or not data.nightcap)
         editable = idle and not self.config_error
         for row in self.setting_rows:
             row.set_sensitive(editable)
@@ -777,6 +802,13 @@ class InstancePage(Adw.NavigationPage):
             if self.needed_row:
                 self.desktop_group.add(self.needed_row)
         self.show_preview(self.window.previews.textures.get(self.name))
+        self.runtime.set_sensitive(not data.pid and not data.busy)
+        self.runtime.set_subtitle("Stop this instance to change this" if data.pid
+                                  else "The Android app, with a login of its own" if data.waydroid
+                                  else "Several can run together" if data.nightcap
+                                  else "Only one Sober can run at a time")
+        self.setup_row.set_visible(data.waydroid and not data.busy and android.needs_setup())
+        self.desktop.set_visible(not data.waydroid)
         on = data.meta["separate_desktop"]
         locked = data.pid or data.busy or data.desktop
         if not data.busy:
@@ -825,6 +857,12 @@ class InstancePage(Adw.NavigationPage):
             # Not on the UI thread: it may wait for another desktop that is starting.
             self.window.work(self.name, "Saving…", core.set_separate_desktop, row.get_active())
 
+    def change_runtime(self, row, _):
+        runtime = [*core.RUNTIMES][row.get_selected()]
+        if runtime != self.inst.meta["runtime"]:
+            # Opens the page again, since most of it is different.
+            self.window.work(self.name, "Saving…", core.set_runtime, runtime, then=self.name)
+
     def toggle_macro_mode(self, row, _):
         if row.get_active() != self.inst.meta["macro_mode"]:
             # Opens the page again, since this changes other settings on it.
@@ -863,7 +901,8 @@ class InstancePage(Adw.NavigationPage):
                     del changes["graphics_optimization_mode"]
                 try:
                     inst.require_stopped()
-                    sober_data.write_config(inst.config, changes)
+                    if not inst.nightcap:
+                        sober_data.write_config(inst.config, changes)
                     inst.apply_fps(self.inst.fps)
                 except (core.Error, sober_data.ConfigError, OSError):
                     skipped.append(inst.name)
@@ -1017,7 +1056,7 @@ class Window(Adw.ApplicationWindow):
         self.group.set_factory(short)
         self.group.connect("notify::selected", lambda *_: self.filter_cards())
         self.start_all = Gtk.Button(label="Start All")
-        self.start_all.connect("clicked", lambda *_: self.start_many(self.shown()))
+        self.start_all.connect("clicked", lambda *_: self.start_together(self.shown()))
         self.stop_all = Gtk.Button(label="Stop All")
         self.stop_all.connect("clicked", lambda *_: self.stop_many(self.shown()))
         spacer = Gtk.Box(hexpand=True)
@@ -1048,7 +1087,7 @@ class Window(Adw.ApplicationWindow):
                             css_classes=["pill", "suggested-action"])
         create.connect("clicked", lambda *_: self.ask_create())
         empty = Adw.StatusPage(icon_name="applications-games-symbolic", title="No Instances Yet",
-                               description="Each instance is a separate Sober with its own Roblox "
+                               description="Each instance is a separate game with its own Roblox "
                                            "login, so you can run several at once.", child=create)
         self.stack = Gtk.Stack()
         self.stack.add_named(empty, "empty")
@@ -1058,7 +1097,7 @@ class Window(Adw.ApplicationWindow):
         self.selection_buttons = []
         for label, callback in (
                 ("Save as Group…", self.ask_group), ("Stop", lambda: self.finish_selection(self.stop_many)),
-                ("Start", lambda: self.finish_selection(self.start_many))):
+                ("Start", lambda: self.finish_selection(self.start_together))):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda _, c=callback: c())
             actions.pack_end(button)
@@ -1259,12 +1298,15 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(button)
             rows.append(row)
         self.ask_text(f"Join with {name}", "Paste a Roblox game or private server link."
-                      + (" Sober restarts to join it." if self.data[name].pid else ""),
+                      + (" The game restarts to join it." if self.data[name].pid else ""),
                       "Join", "", check, join, extra=rows, title="Link")
 
     def join(self, name, link):
         running = self.data[name].pid
-        self.work(name, "Restarting…" if running else "Starting Sober…",
+        if self.data[name].waydroid and not running:
+            self.play_waydroid(name, self.data[name].meta["start_macro"], link)
+            return
+        self.work(name, "Restarting…" if running else "Starting…",
                   core.restart if running else core.run, link)
 
     def ask_report(self, name):
@@ -1297,8 +1339,8 @@ class Window(Adw.ApplicationWindow):
         left = [n for n, d in self.data.items() if d.desktop_left_open]
         if left:  # keep the text while the banner slides away
             one = len(left) == 1
-            self.banner.set_title(f"{left[0]}'s desktop is open, but Sober is not running" if one
-                                  else f"{len(left)} desktops are open without Sober running")
+            self.banner.set_title(f"{left[0]}'s desktop is open, but the game is not running" if one
+                                  else f"{len(left)} desktops are open without a game running")
             self.banner.set_button_label("Stop Desktop" if one else "Stop Desktops")
         self.banner.set_revealed(bool(left))
 
@@ -1452,8 +1494,83 @@ class Window(Adw.ApplicationWindow):
         data = self.data.get(name)
         if data and data.pid:
             self.work(name, "Stopping…", core.stop)
+        elif data and data.waydroid:
+            self.play_waydroid(name, data.meta["start_macro"])
         elif data:
             self.start_many([name])
+
+    def set_up_waydroid(self, name, then=None):
+        """Offer to install and prepare Waydroid, then call then."""
+        if android.missing():
+            self.show_error(f"Waydroid cannot be set up yet: {android.missing()}.")
+            return
+
+        def done(error):
+            if error:
+                self.show_error(error)
+            elif then:
+                then()
+            else:
+                self.toast("Waydroid is ready")
+        self.confirm("Set up Waydroid?", "This installs Waydroid and downloads Android if they are "
+                     "missing, which can take several minutes, and tells Android that this computer "
+                     "has no touchscreen. You will be asked for your password.", "Set Up",
+                     lambda: self.background([name], "Setting up Waydroid…", android.setup, done))
+
+    def play_waydroid(self, name, macro, link=None):
+        """Start an instance on Waydroid, after asking what has to be known first."""
+        data = self.data.get(name)
+        if not data or data.pid or name in self.busy:
+            return
+        if android.missing() or android.needs_setup():
+            self.present()
+            self.set_up_waydroid(name, lambda: self.play_waydroid(name, macro, link))
+            return
+        other = next((d.name for d in self.data.values() if d.waydroid and d.pid), None)
+
+        def start(adopt):
+            def job(name):
+                if other and core.Instance(other).pid:
+                    core.stop(other)
+                if adopt:
+                    core.adopt_android(name)
+                core.play(name, True, macro, link, "waydroid")
+            self.work(name, "Starting Android…", job)
+
+        def choose_android():
+            if android.has_android(data.inst) or not (android.default_folder() / "data").is_dir():
+                start(False)
+                return
+            self.present()
+            dialog = Adw.AlertDialog(
+                heading=f"Which Android should {name} use?",
+                body="You already have an Android in Waydroid. Moving it into this instance keeps its "
+                     "Roblox login. A new one is empty: Roblox is installed for you, and you log in "
+                     "once.")
+            for key, label in (("cancel", "Cancel"), ("new", "Start New"), ("adopt", "Use Mine")):
+                dialog.add_response(key, label)
+            dialog.set_response_appearance("adopt", Adw.ResponseAppearance.SUGGESTED)
+            dialog.connect("response::new", lambda *_: start(False))
+            dialog.connect("response::adopt", lambda *_: start(True))
+            dialog.present(self)
+
+        if other:
+            self.present()
+            self.confirm(f"Stop {other}?", f"{other} is using Waydroid, and only one instance can. "
+                         f"It will leave its game, and {name} starts instead.", "Stop and Play",
+                         choose_android)
+        else:
+            choose_android()
+
+    def start_together(self, names):
+        """Start as many of these as can run together, and tell which ones could not."""
+        idle = [n for n in names if n in self.data and not self.data[n].pid and n not in self.busy]
+        # A first start on Waydroid has questions to ask.
+        chosen, skipped = core.startable([n for n in idle if self.data[n].ready
+                                          or not self.data[n].waydroid])
+        if len(chosen) < len(idle):
+            self.toast("Only one Sober and one Waydroid can run together")
+        self.start_many(chosen)
 
     def start_many(self, names):
         names = [n for n in names if n in self.data and not self.data[n].pid and n not in self.busy]
@@ -1558,7 +1675,8 @@ class Window(Adw.ApplicationWindow):
 
     def ask_create(self):
         names = list(self.data)
-        source = Adw.ComboRow(title="Copy settings from", model=Gtk.StringList.new(["Sober", *names]))
+        source = Adw.ComboRow(title="Copy settings from", model=Gtk.StringList.new(
+            [core.RUNTIMES[core.default_runtime()], *names]))
         picker = ColourPicker("")
 
         def create(name):
@@ -1584,7 +1702,9 @@ class Window(Adw.ApplicationWindow):
                       self.check_name, create, (source, colour_row(picker)))
 
     def ask_delete(self, name):
-        self.confirm(f"Delete {name}?", "Its login, settings and data will be permanently deleted.",
+        self.confirm(f"Delete {name}?", "Its login, settings and data will be permanently deleted."
+                     + (" Android's files need your password." if android.folder(
+                         core.Instance(name)).exists() else ""),
                      "Delete", lambda: self.work(name, "Deleting…", core.delete, True,
                                                  message=f"{name} deleted"), destructive=True)
 
@@ -1597,7 +1717,7 @@ class Window(Adw.ApplicationWindow):
         playing = any(self.data[n].pid and self.data[n].meta["separate_desktop"] for n in names)
         self.confirm(f"Stop {names[0]}'s desktop?" if one else f"Stop {len(names)} desktops?",
                      f"Every program on {'it' if one else 'them'} will close"
-                     + (", including Sober." if playing else "."), "Stop", stop, destructive=True)
+                     + (", including the game." if playing else "."), "Stop", stop, destructive=True)
 
     def show_log(self, name):
         text = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, left_margin=12,
@@ -1642,11 +1762,13 @@ class Window(Adw.ApplicationWindow):
                 ("media-playback-start-symbolic", "Press Play and log in",
                  "The login is remembered for that instance only"),
                 ("view-grid-symbolic", "Start the others", "They all run side by side"))]))
-        page.add(group("Account Risk", [], "Sober does not support multiple instances and says Roblox "
-                       "considers them malicious. Accounts used this way may be moderated. "
-                       "Intoxicated is not affiliated with Sober or Roblox."))
+        page.add(group("Account Risk", [], "Nightcap and Sober do not support multiple instances, "
+                       "because Roblox acts against them. Accounts used this way may be moderated. "
+                       "Intoxicated is not affiliated with Nightcap, Sober or Roblox."))
         page.add(group("Needed Programs", [
-            dependency_row("Sober", "" if has_sober
+            dependency_row("Nightcap", "" if nightcap.installed() else "yay -S nightcap-bin"
+                           if shutil.which("pacman") else "Get it from github.com/CoderDayton/nightcap"),
+            dependency_row("Sober (optional)", "" if has_sober
                            else "flatpak install flathub org.vinegarhq.Sober"),
             dependency_row("pasta", "" if shutil.which("pasta") else install_hint("passt")),
             dependency_row("Separate desktops (optional)", desktop_hint()),
@@ -1743,7 +1865,7 @@ class Window(Adw.ApplicationWindow):
                              "It will leave its current game.", "Restart and Join",
                              lambda: self.work(data.name, "Restarting…", core.restart, link))
             else:
-                self.work(data.name, "Starting…", core.run, link)
+                self.join(data.name, link)
 
         for data in self.data.values():
             row = Adw.ActionRow(title=data.name, activatable=not data.busy, sensitive=not data.busy,
@@ -1885,7 +2007,7 @@ class App(Adw.Application):
                     items.append((f"Stop {d.name}'s Desktop…",
                                   lambda n=d.name: self.ask_stop_desktop(n)))
             if window.data:
-                items += [(None, None), ("Start All", lambda: window.start_many(list(window.data))),
+                items += [(None, None), ("Start All", lambda: window.start_together(list(window.data))),
                           ("Stop All", lambda: window.stop_many(list(window.data)))]
             self.tray.set_items(items + [(None, None), ("Quit", self.leave)])
 
@@ -1909,7 +2031,7 @@ class App(Adw.Application):
         return True
 
     def leave(self):
-        """Quit. Sober instances keep running; unfinished work completes first."""
+        """Quit. Instances keep running; unfinished work completes first."""
         self.quit()
 
     def notify(self, key, title, body):
@@ -1935,8 +2057,8 @@ class App(Adw.Application):
     def show_about(self, *_):
         Adw.AboutDialog(
             application_name="Intoxicated", application_icon=APP_ID,
-            comments="Runs several Sober instances side by side.\n\nNot affiliated with Sober or "
-                     "Roblox. Sober does not support multiple instances, and accounts used this "
+            comments="Runs several Roblox instances side by side.\n\nNot affiliated with Nightcap, Sober "
+                     "or Roblox. Neither supports multiple instances, and accounts used this "
                      "way may be moderated.").present(self.window())
 
 

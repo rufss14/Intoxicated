@@ -2,13 +2,29 @@
 
 ## First steps
 
-1. Start Sober once by itself, so it downloads Roblox. New instances copy those files.
+1. Start Nightcap once by itself, so it downloads Roblox. New instances copy those files.
 2. In Intoxicated, choose **New Instance** and name it after the account.
-3. Press **Play**, finish Sober's setup and log in. The login stays in that instance.
+3. Press **Play** and log in. The login stays in that instance.
 4. Repeat for each account, then use **Start All**.
 
-Each new instance starts with a copy of Sober's Roblox files, about 360 MB when this
+Each new instance starts with a copy of your Roblox files, about 360 MB when this
 was written, and grows as you play.
+
+## Nightcap, Sober or Waydroid
+
+Choose under **Run with** on an instance's page. Each keeps a login and settings of its own, so after
+a change you log in again, and changing back brings the old login back.
+
+| | Runs together | Notes |
+|---|---|---|
+| Nightcap | Any number | What new instances use, if it is installed |
+| Sober | One | What instances from before Nightcap use |
+| Waydroid | One | See [Waydroid](#waydroid) |
+
+New instances copy the settings of your own Nightcap, never its login. To change them for one
+instance, stop it and edit `home/.config/mocktail/config.yaml` in the instance's folder. Set the frame
+rate limit in Intoxicated instead. Low-resource mode and the list of settings are only for Sober.
+**Re-copy Roblox files** also brings an instance your own Nightcap's newer version of Roblox.
 
 ## Status
 
@@ -18,7 +34,7 @@ was written, and grows as you play.
 | Running | Running now |
 | Macro playing | Revolution Macro is playing, so your input to the game is blocked |
 | Picture frozen | The macro is playing, but the picture has not changed for a minute |
-| Needs setup | Never got past Sober's first-run setup |
+| Needs setup | Never got past the first start |
 | Closed unexpectedly | Ended without a normal exit. Open the instance to see why, with **View Log** |
 
 Hold the pointer over a card to see its full names and notes.
@@ -27,7 +43,7 @@ Hold the pointer over a card to see its full names and notes.
 
 **Play** starts an instance the way you chose last. The arrow beside it has the other ways: in a
 normal window, on a separate desktop, with Revolution Macro, or joining a Roblox link. While the
-instance runs, the arrow also offers to view its desktop, open the macro or restart Sober.
+instance runs, the arrow also offers to view its desktop, open the macro or restart the game.
 
 ## Sound
 
@@ -63,9 +79,9 @@ Click a card to open an instance. Stop it before changing its settings.
 - **Memory limit:** slows the instance down above the limit rather than closing it.
   Below 2 GiB may stutter.
 - **Apply to All:** copies the Sober settings and frame rate limit to every other stopped
-  instance. Resource limits are not copied.
+  instance. Instances with Nightcap only get the frame rate limit. Resource limits are not copied.
 
-Limits apply at the next start. Sober's keyring option (`use_libsecret`) is turned off
+Limits apply at the next start. The keyring option (`use_libsecret`) of Nightcap and Sober is turned off
 in new instances, because a shared keyring could mix up logins.
 
 ## Separate desktops
@@ -81,8 +97,8 @@ while you are not looking at it.
 - **Hide Preview**, the button on the picture, turns the pictures off for that instance and saves the
   work of making them. **Live previews** in Preferences does so for all of them. An instance without
   pictures cannot show "Picture frozen".
-- **Stop** beside View closes everything on the desktop, including Sober. The main Stop button
-  only stops Sober, and the desktop keeps using memory. A bar at the top of the window then
+- **Stop** beside View closes everything on the desktop, including the game. The main Stop button
+  only stops the game, and the desktop keeps using memory. A bar at the top of the window then
   offers to stop it.
 - **Also start Revolution Macro** appears if that program is installed. Play then opens it on
   the same desktop and shows its window as a separate window on yours. Close that window
@@ -91,9 +107,9 @@ while you are not looking at it.
   game's window. The macro's window always works: you have a pointer of your own there, apart from
   the one that plays. Press Stop or F3 to take over; F1 to F3 work in both windows. Pausing does
   not unlock the game. Macros can get an account moderated.
-  - Press Start in the macro and it opens the game itself if Sober is closed or on Roblox's home
-    page. It also closes and reopens this instance's Sober to change servers or rejoin.
-  - If you stop Sober in Intoxicated, the macro cannot open it again until you press Start in the
+  - Press Start in the macro and it opens the game itself if it is closed or on Roblox's home
+    page. It also closes and reopens this instance's game to change servers or rejoin.
+  - If you stop the game in Intoxicated, the macro cannot open it again until you press Start in the
     macro or Play here.
 - **Macro session** shows how long the macro has played, how often it changed servers and its last
   error. You get a notification when it stops by itself or cannot open the game.
@@ -112,6 +128,27 @@ they can still use your files and devices as far as their own permissions allow.
 instance's folder as its home folder, so it has separate settings and can read that login.
 Give it a command that stays in the foreground: when the command exits, everything it
 started closes too.
+
+## Waydroid
+
+Choose Waydroid under **Run with** on an instance's page, or in the menu beside **Play**. Only one
+instance can use it at a time, next to any others.
+
+- **Set Up Waydroid** installs Waydroid (with pacman), downloads Android, and tells Android that this
+  computer has no touchscreen. Without that, Bee Swarm Simulator shows "Tap" instead of a key.
+  The row comes back if Waydroid turns this off.
+- **Each instance has its own Android** and Roblox login. The account shown in Intoxicated is the one
+  from Sober. Log in with the same one: Intoxicated cannot check it, and does not copy logins.
+- **An Android you already have** can be moved into an instance at its first start.
+- **Roblox is installed from the files that Sober downloaded.** This asks for your password, and
+  again after Roblox updates. Without those files, the Play Store opens instead, and then also
+  does the updates.
+- **Show Android** in the menu shows the whole system, for its settings or the Play Store.
+- **Google Assistant is turned off**, because the Super key would open it over the game.
+- Sober's settings, limits, volume and mute do not apply.
+
+If Bee Swarm Simulator stays on "Loading...", join again and keep moving the mouse over the game
+while it loads.
 
 ## Groups
 
@@ -139,7 +176,7 @@ so the instance uses its own login. A running instance has to restart to join.
 
 ## Tray
 
-Closing the window keeps Intoxicated in the tray if your desktop has one. Sober
+Closing the window keeps Intoxicated in the tray if your desktop has one. The
 instances keep running even after you quit Intoxicated.
 
 ## Command line
@@ -165,6 +202,9 @@ intoxicated delete alt2 --yes         # permanent, including the login
 Names use letters, digits, `-` and `_`, up to 32 characters, and start with a letter or
 digit.
 
+`intoxicated runtime <name> nightcap|sober|waydroid` chooses what an instance runs with.
+`intoxicated waydroid setup`, `adopt <name>` and `show <name>` do the same as the app.
+
 ## Files and privacy
 
 Instances are in `~/.local/share/intoxicated/<name>`. That folder contains the account's
@@ -181,9 +221,11 @@ share it. The file on disk, `output.log`, is not filtered.
 
 | Problem | What to do |
 |---|---|
-| "There's a frozen instance of this app" | Start every instance from Intoxicated. If it still appears, Sober's check may have changed; see [Architecture](architecture.md#the-single-instance-check) |
+| "There's a frozen instance of this app" | Start every instance from Intoxicated. If it still appears, Sober's check may have changed; see [Architecture](architecture.md#sobers-single-instance-check) |
+| An instance closes after one to four minutes while another runs, and its log ends with `SL_RESULT_SUCCESS` | This is Sober. Run the instances with Nightcap instead. See [Architecture](architecture.md#the-later-abort) |
+| "Nightcap is already running" | Start every instance from Intoxicated. If it still appears, Nightcap's check may have changed; see [Architecture](architecture.md#nightcap) |
 | "pasta is not installed" | Install the `passt` package |
-| Sober did not start | Read the message, then the instance's log |
+| Nightcap or Sober did not start | Read the message, then the instance's log |
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
 | Stuck at 60 FPS | Raise the frame rate limit, then check the CPU limit and your monitor's refresh rate |

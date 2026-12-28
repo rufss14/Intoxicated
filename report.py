@@ -15,7 +15,7 @@ import macro_data
 import sober_data
 
 PACKAGES = ("sway", "xorg-xwayland", "openbox", "wayvnc", "neatvnc", "tigervnc", "passt", "gtk4",
-            "libadwaita", "mesa", "flatpak")
+            "libadwaita", "mesa", "flatpak", "nightcap-bin", "nightcap-git")
 
 
 def png(width, height, stride, pixels):
@@ -37,7 +37,7 @@ def cleaner(inst):
     """Return a function that takes private details out of a text."""
     names = {str(Path.home()): "~", inst.name: "<instance>", socket.gethostname(): "<computer>",
              os.environ.get("USER", ""): "<user>"}
-    account = sober_data.account(inst.sober) or {}
+    account = sober_data.account(inst.app_data) or {}
     names |= {str(value): "<account>" for value in account.values()}
     # Longest first, as one may contain another. Very short ones would match everywhere.
     ordered = sorted((n for n in names if len(n) > 2), key=len, reverse=True)
@@ -65,7 +65,7 @@ def summary(inst):
     kept = {k: v for k, v in meta.items() if k not in ("notes", "links", "colour")}
     lines = [time.strftime("%Y-%m-%d %H:%M:%S"), f"Linux {platform.release()}",
              f"Session: {os.environ.get('XDG_CURRENT_DESKTOP', '')}", f"Settings: {kept}",
-             f"Sober running: {bool(inst.pid)}. Desktop running: {desktop.running(inst)}. "
+             f"Game running: {bool(inst.pid)}. Desktop running: {desktop.running(inst)}. "
              f"Macro playing: {desktop.lock_active(inst)}. Size: {state.get('size')}"]
     lines.append(output("flatpak", "info", "org.vinegarhq.Sober"))
     lines.append(output("flatpak", "info", macro_data.MACRO_ID))
@@ -79,7 +79,7 @@ def summary(inst):
 def make(inst, path):
     """Write the report. Each part is optional: a problem may be what keeps one from working."""
     clean, here = cleaner(inst), desktop.folder(inst)
-    logs = {"sober.log": inst.log, "desktop.log": here / "desktop.log",
+    logs = {"game.log": inst.log, "desktop.log": here / "desktop.log",
             "programs.log": here / "programs.log"}
     macro = max(macro_data.log_folder(inst).glob("*.log"), key=lambda p: p.stat().st_mtime,
                 default=None)

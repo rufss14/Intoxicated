@@ -8,6 +8,9 @@ import urllib.request
 from pathlib import Path
 
 
+APP_DATA = Path("data/sober/appData")  # Roblox's own folder. Nightcap has the same one elsewhere
+
+
 def write_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -76,24 +79,24 @@ def write_config(path, changes):
 
 # The choices in Roblox's own "Maximum Frame Rate" menu. -1 is its default, 60.
 FPS_CHOICES = (-1, 120, 144, 240)
-FPS_FILE = Path("data/sober/appData/GlobalBasicSettings_13.xml")
+FPS_FILE = "GlobalBasicSettings_13.xml"
 _FPS = re.compile(r'(<int name="FramerateCap">)(-?\d+)(</int>)')
 
 
-def read_fps(sober_dir):
+def read_fps(app_data):
     """Roblox's frame-rate cap, or None if it has not saved its settings yet."""
     try:
-        found = _FPS.findall((sober_dir / FPS_FILE).read_text())
+        found = _FPS.findall((app_data / FPS_FILE).read_text())
     except (OSError, UnicodeDecodeError):
         return None
     return int(found[0][1]) if len(found) == 1 else None
 
 
-def write_fps(sober_dir, fps):
+def write_fps(app_data, fps):
     """Set the cap. Returns False if Roblox has not saved its settings yet."""
-    if read_fps(sober_dir) is None:
+    if read_fps(app_data) is None:
         return False
-    path = sober_dir / FPS_FILE
+    path = app_data / FPS_FILE
     write_atomic(path, _FPS.sub(rf"\g<1>{int(fps)}\g<3>", path.read_text()))
     return True
 
@@ -101,27 +104,27 @@ def write_fps(sober_dir, fps):
 _QUALITY = re.compile(r'(<(?:token|int) name="(?:Saved|Graphics)QualityLevel">)(-?\d+)(</)')
 
 
-def read_quality(sober_dir):
+def read_quality(app_data):
     """Roblox's own graphics quality, 1 to 21 or 0 for automatic. None if not saved yet."""
     try:
-        found = re.search(r'name="SavedQualityLevel">(-?\d+)<', (sober_dir / FPS_FILE).read_text())
+        found = re.search(r'name="SavedQualityLevel">(-?\d+)<', (app_data / FPS_FILE).read_text())
     except (OSError, UnicodeDecodeError):
         return None
     return int(found[1]) if found else None
 
 
-def write_quality(sober_dir, level):
-    if read_quality(sober_dir) is not None:
-        path = sober_dir / FPS_FILE
+def write_quality(app_data, level):
+    if read_quality(app_data) is not None:
+        path = app_data / FPS_FILE
         write_atomic(path, _QUALITY.sub(rf"\g<1>{int(level)}\g<3>", path.read_text()))
 
 
 # --- account ---
 
-def account(sober_dir):
+def account(app_data):
     """Names of the logged-in account, or None. Only three fields are used; never cookies."""
     try:
-        data = json.loads((sober_dir / "data/sober/appData/LocalStorage/appStorage.json").read_text())
+        data = json.loads((app_data / "LocalStorage/appStorage.json").read_text())
         user_id = str(data.get("UserId") or "")
         username = str(data.get("Username") or "")
         display = str(data.get("DisplayName") or "") or username
@@ -198,6 +201,10 @@ def problems(text):
 
 def on_home_page(text):
     """Return whether a log ends on Roblox's home page. False if that is not certain."""
+    if re.search(r"^\[I/Roblox\] ", text, re.M):  # Nightcap has only Roblox's own lines
+        pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
+                           r"(launchUGCGame|returnToLuaApp): ", text, re.M)
+        return bool(pages) and pages[-1] == "returnToLuaApp"
     pages = re.findall(r'^(?:.*\] (launchUGCGame): '
                        r'|info: app_interface\$json: \{"place_id":"(\d+)","type":"game_loaded"\})',
                        text, re.M)

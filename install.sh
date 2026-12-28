@@ -9,7 +9,7 @@ lib=$HOME/.local/lib/intoxicated
 bin=$HOME/.local/bin
 icons=$share/icons/hicolor
 desktop=$share/applications/$id.desktop
-files="intoxicated.py intoxicated_gui.py desktop.py side_screen.py macro_bridge.py macro_data.py report.py sober_data.py tray.py"
+files="intoxicated.py intoxicated_gui.py android.py desktop.py side_screen.py macro_bridge.py macro_data.py nightcap.py report.py sober_data.py tray.py"
 
 if [ "${1:-}" = remove ]; then
     # Give Roblox links back to the previous program before our menu entry disappears.
@@ -26,6 +26,8 @@ if [ "${1:-}" = remove ]; then
     exit
 fi
 
+command -v mocktail >/dev/null ||
+    echo "Note: Nightcap is not installed, so new instances will use Sober" >&2
 for tool in flatpak pasta python3; do
     command -v $tool >/dev/null || echo "Warning: $tool is not installed" >&2
 done
@@ -45,11 +47,11 @@ cat > "$desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Intoxicated
-Comment=Run several Sober instances side by side
+Comment=Run several Roblox instances side by side
 Exec=python3 "$lib/intoxicated_gui.py" %u
 Icon=$id
 Terminal=false
 Categories=Game;
-Keywords=roblox;sober;multi;instance;
+Keywords=roblox;nightcap;sober;multi;instance;
 EOF
 echo "Installed. Open Intoxicated from your app menu, or run: intoxicated list"

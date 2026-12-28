@@ -2,13 +2,14 @@
 pkgname=intoxicated-git
 pkgver=r1
 pkgrel=1
-pkgdesc="Run several Sober (Roblox on Linux) instances side by side"
+pkgdesc="Run several Roblox instances side by side, with Nightcap or Sober"
 arch=(any)
 url="https://github.com/rufss14/Intoxicated"
 license=(MIT)
 depends=(flatpak gtk4 libadwaita passt python python-gobject)
 makedepends=(git)
 optdepends=(
+    'nightcap-bin: the default for new instances'
     'sway: separate desktops'
     'xorg-xwayland: separate desktops'
     'openbox: separate desktops'
@@ -50,12 +51,12 @@ package() {
 [Desktop Entry]
 Type=Application
 Name=Intoxicated
-Comment=Run several Sober instances side by side
+Comment=Run several Roblox instances side by side
 Exec=python3 $lib/intoxicated_gui.py %u
 Icon=$id
 Terminal=false
 Categories=Game;
-Keywords=roblox;sober;multi;instance;
+Keywords=roblox;nightcap;sober;multi;instance;
 EOF
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/*.md

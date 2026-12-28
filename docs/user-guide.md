@@ -10,18 +10,28 @@
 Each new instance starts with a copy of your Roblox files, about 360 MB when this
 was written, and grows as you play.
 
-## Nightcap's settings
+## Nightcap or Sober
 
-New instances copy the settings of your own Nightcap, never its login. To change them for one
-instance, stop it and edit `home/.config/mocktail/config.yaml` in the instance's folder. Set the frame
-rate limit in Intoxicated instead. **Re-copy Roblox files** also brings an instance your own Nightcap's
-newer version of Roblox.
+Choose under **Run with** on an instance's page. New instances use Nightcap if it is installed.
 
-## Instances from Sober or Waydroid
+| | Runs together | |
+|---|---|---|
+| **Nightcap** | Any number | Use this for several accounts at once |
+| **Sober** | One at a time | Unstable: with two, one crashes after one to four minutes |
 
-Intoxicated no longer runs these. Such an instance starts Nightcap instead, shows "Needs setup" until
-then, and needs a new login. Its old files stay until you delete the instance. Deleting one that had an
-Android asks for your password, because Android owns those files.
+One Sober may run beside Nightcaps, but that is hardly tested. Each program keeps a login and settings of
+its own. After a change you log in again, and changing back brings the
+earlier login back. Stop the instance, and its separate desktop, before you change it.
+
+Instances from a version of Intoxicated that only had Sober keep using Sober. To run several of them
+together, change them to Nightcap. If you press **Start All** with more than one on Sober, only the first
+one starts, and a message names the others.
+
+**Settings.** New instances copy the settings of your own Nightcap or Sober, never its login. Sober's
+settings are on the instance's page. Nightcap has a settings window of its own; to change them for one
+instance, stop it and edit `home/.config/mocktail/config.yaml` in the instance's folder. Set the frame rate
+limit in Intoxicated instead. **Re-copy Roblox files** also brings an instance your own Nightcap's newer
+version of Roblox.
 
 ## Status
 
@@ -70,12 +80,16 @@ Click a card to open an instance. Stop it before changing its settings.
 - **Macro performance mode:** the lowest graphics and 30 FPS, as Revolution Macro looks at the game
   30 times a second at most by default. The desktop also draws at 30 FPS and previews update less
   often. Turning it off puts your earlier settings back. Do that if the macro misses things.
+- **Low-resource mode**, only for Sober: switches to performance graphics and restores your earlier
+  choice when turned off.
+- **Apply to All:** copies the frame rate limit to every other stopped instance, and Sober's settings to
+  those with Sober. Resource limits are not copied.
 - **CPU limit:** the number of processor threads the instance may use.
 - **Memory limit:** slows the instance down above the limit rather than closing it.
   Below 2 GiB may stutter.
 
-Limits apply at the next start. The keyring option (`use_libsecret`) is turned off
-in new instances, because a shared keyring could mix up logins.
+Limits apply at the next start. The keyring option (`use_libsecret`) of Nightcap and Sober is turned
+off in new instances, because a shared keyring could mix up logins.
 
 ## Separate desktops
 
@@ -165,6 +179,7 @@ intoxicated start-all
 intoxicated stop-all
 intoxicated rename alt1 trading       # stopped instances only
 intoxicated duplicate trading alt2    # without the login
+intoxicated runtime alt1 sober        # or nightcap; stopped instances only
 intoxicated desktop on alt1           # or off; stopped instances only
 intoxicated desktop view alt1         # also: start, stop
 intoxicated desktop exec alt1 -- xterm
@@ -191,11 +206,17 @@ share it. The file on disk, `output.log`, is not filtered.
 | Problem | What to do |
 |---|---|
 | "Nightcap is already running" | Start every instance from Intoxicated. If it still appears, Nightcap's check may have changed; see [Architecture](architecture.md#nightcap) |
+| "There's a frozen instance of this app" | The same for Sober; see [Architecture](architecture.md#sober) |
+| Sober closes after one to four minutes, and its log ends with `SL_RESULT_SUCCESS` | Another Sober was running. Use Nightcap for one of them; see [Architecture](architecture.md#why-only-one-sober-can-run) |
+| "already uses Sober" | Only one Sober can run. Stop the other one, or change this instance to Nightcap |
 | "pasta is not installed" | Install the `passt` package |
 | Bee Swarm Simulator stays on "Loading..." | It saw no mouse while it loaded. Join again and keep moving the mouse until the game shows. With Revolution Macro, Intoxicated does this itself |
-| Nightcap did not start | Read the message, then the instance's log |
+| Nightcap or Sober did not start | Read the message, then the instance's log |
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
 | Stuck at 60 FPS | Raise the frame rate limit, then check the CPU limit and your monitor's refresh rate |
 | Settings are greyed out | Stop the instance first, and its separate desktop if it has one |
 | The app looks unchanged after an update | Quit it from its menu or the tray, then reopen it |
+
+Do not use `flatpak kill` on instances with Sober. Flatpak records the wrong process number for them. Use
+Stop.

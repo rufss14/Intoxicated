@@ -118,7 +118,8 @@ def environment(inst, env, sound_id):
         # Without the session bus, or its tray icon and dialogs open on the user's own desktop.
         env.pop("DBUS_SESSION_BUS_ADDRESS", None)
         # With XInput2, SDL follows the last main pointer it finds. That is the user's own on the
-        # macro's screen, so the game saw no movement of the other one, and each click twice.
+        # macro's screen, so the game saw no movement of the other one. It also counts a quick click
+        # twice, because openbox holds it back to focus the window, and sends it again.
         return env | {"SDL_VIDEODRIVER": "x11", "SDL_VIDEO_X11_XINPUT2": "0"}
     return env | {"SDL_VIDEODRIVER": "wayland,x11"}
 

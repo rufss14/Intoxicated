@@ -30,6 +30,7 @@ import sober
 from tray import Tray
 
 APP_ID = "org.intoxicated.Intoxicated"
+APP_NAME = "Intoxicated"
 LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
 NORMAL_USE = 10  # seconds after the user's last input in which a stop is no surprise
@@ -976,7 +977,7 @@ class WallPage(Adw.NavigationPage):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Intoxicated", default_width=820, default_height=640,
+        super().__init__(application=app, title=APP_NAME, default_width=820, default_height=640,
                          width_request=360, height_request=400)
         self.busy, self.data, self.cards = {}, {}, {}
         self.prefs = core.settings()
@@ -1016,7 +1017,7 @@ class Window(Adw.ApplicationWindow):
         header.pack_start(new)
         menu = Gio.Menu()
         for label, action in (("Preferences", "app.preferences"), ("Welcome Guide", "app.welcome"),
-                              ("About Intoxicated", "app.about"), ("Quit", "app.quit")):
+                              (f"About {APP_NAME}", "app.about"), ("Quit", "app.quit")):
             menu.append(label, action)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Main Menu", primary=True))
@@ -1105,7 +1106,7 @@ class Window(Adw.ApplicationWindow):
         escape.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
                                              Gtk.CallbackAction.new(self.escape)))
         view.add_controller(escape)
-        self.main_page = Adw.NavigationPage(title="Intoxicated", tag="main", child=view)
+        self.main_page = Adw.NavigationPage(title=APP_NAME, tag="main", child=view)
         return self.main_page
 
     # --- state ---
@@ -1406,7 +1407,7 @@ class Window(Adw.ApplicationWindow):
 
     def selection_changed(self):
         count = len(self.selected())
-        self.main_page.set_title("Intoxicated" if not self.selecting else
+        self.main_page.set_title(APP_NAME if not self.selecting else
                                  f"{count} Selected" if count else "Select Instances")
         for button in self.selection_buttons:
             button.set_sensitive(count > 0)
@@ -1683,7 +1684,7 @@ class Window(Adw.ApplicationWindow):
                 ("view-grid-symbolic", "Start the others", "They all run side by side"))]))
         page.add(group("Account Risk", [], "Nightcap and Sober do not support multiple instances, "
                        "because Roblox acts against them. Accounts used this way may be moderated. "
-                       "Intoxicated is not affiliated with Nightcap, Sober or Roblox."))
+                       f"{APP_NAME} is not affiliated with Nightcap, Sober or Roblox."))
         page.add(group("Needed Programs", [
             dependency_row("Nightcap", "" if nightcap.installed() else "yay -S nightcap-bin"
                            if shutil.which("pacman") else "Get it from github.com/CoderDayton/nightcap"),
@@ -1699,7 +1700,7 @@ class Window(Adw.ApplicationWindow):
         view = Adw.ToolbarView(content=page)
         view.add_top_bar(Adw.HeaderBar())
         view.add_bottom_bar(start)
-        dialog = Adw.Dialog(title="Welcome to Intoxicated", child=view, content_width=460,
+        dialog = Adw.Dialog(title=f"Welcome to {APP_NAME}", child=view, content_width=460,
                             content_height=620)
         start.connect("clicked", lambda *_: dialog.close())
         dialog.connect("closed", lambda *_: self.set_prefs(welcomed=True))
@@ -1896,7 +1897,7 @@ class App(Adw.Application):
         wanted = window.prefs["tray"]
         if wanted and not self.tray:
             try:
-                self.tray = Tray(APP_ID, "Intoxicated", self.activate)
+                self.tray = Tray(APP_ID, APP_NAME, self.activate)
             except GLib.Error:
                 return
             self.hold()  # keeps running while the window is hidden
@@ -1905,7 +1906,7 @@ class App(Adw.Application):
             self.tray = None
             self.release()
         if self.tray:
-            items = [("Open Intoxicated", self.activate), (None, None)]
+            items = [(f"Open {APP_NAME}", self.activate), (None, None)]
             for d in window.data.values():
                 label = f"{d.name}: {d.busy}" if d.busy else f"{'Stop' if d.pid else 'Start'} {d.name}"
                 items.append((label, lambda n=d.name: window.toggle(n)))
@@ -1943,7 +1944,7 @@ class App(Adw.Application):
         window.set_visible(False)
         if not self.told_about_tray and window.prefs["notifications"]:
             self.told_about_tray = True
-            note = Gio.Notification.new("Intoxicated is still running")
+            note = Gio.Notification.new(f"{APP_NAME} is still running")
             note.set_body("Open it from the tray. You can turn this off in Preferences.")
             self.send_notification("tray", note)
         return True
@@ -1974,7 +1975,7 @@ class App(Adw.Application):
 
     def show_about(self, *_):
         Adw.AboutDialog(
-            application_name="Intoxicated", application_icon=APP_ID,
+            application_name=APP_NAME, application_icon=APP_ID,
             comments="Runs several Roblox instances side by side.\n\nNot affiliated with Nightcap, "
                      "Sober or Roblox. Neither program supports multiple instances, and accounts "
                      "used this way may be moderated.").present(self.window())

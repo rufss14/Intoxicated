@@ -653,7 +653,7 @@ class Driver:
         yield 400
         self.shot("edit-many")
         window.escape()
-        assert not window.selecting and window.main_page.get_title() == "Intoxicated"
+        assert not window.selecting and window.main_page.get_title() == self.gui.APP_NAME
         window.group.set_selected(0)
         window.search.set_text("nobody")
         yield lambda: window.results.get_visible_child_name() == "none"

@@ -44,6 +44,9 @@ version of Roblox.
 
 Hold the pointer over a card to see its full names and notes.
 
+The top of the window says how many of the instances shown are running, and what they use. The top of an
+instance's page says how it is doing, with its playtime and disk use.
+
 ## Ways to play
 
 **Play** starts an instance the way you chose last. The arrow beside it has the other ways: in a
@@ -52,15 +55,18 @@ offers to view its desktop or restart the game.
 
 ## Sound
 
-Set **Game volume** on the instance page. Mute one game from the tray menu, the arrow beside Play or the enlarged preview. It stays muted, also
+Set **Game volume** or **Mute** on the instance page. You can also mute from the tray menu, the arrow
+beside Play, All Desktops or the enlarged preview. It stays muted, also
 after a restart, until you unmute it. Your other sound is not affected. This needs `pactl`.
 
+## Links
+
 **Join with a Link…** can save a link under a name, for example a private server. Saved links then
-appear behind the arrow. A private server link lets anyone join, so they are never put in reports.
+appear behind the arrow and on the instance page. A private server link lets anyone join, so they are never put in reports.
 
 ## When something goes wrong
 
-**Report Problem…** in the instance page's menu saves a zip file with logs, settings and two
+**Report Problem…** on the instance page saves a zip file with logs, settings and two
 pictures of the game. Make it while the problem is there. Login details, names and links are taken
 out of the text, but the pictures show whatever is on the game's screen, so look at them before you
 share it. Nothing is sent.
@@ -71,6 +77,8 @@ share it. Nothing is sent.
 
 Click a card to open an instance. Stop it before changing its settings.
 
+- **Graphics quality:** Roblox's own setting, from automatic to level 10. It appears once Roblox has saved
+  its settings, after the first start.
 - **Frame rate limit:** Roblox's own *Maximum Frame Rate*. New instances inherit it, but
   only from their second start, because Roblox creates its settings file during the
   first. You can also change it in Roblox's in-game menu.
@@ -78,8 +86,8 @@ Click a card to open an instance. Stop it before changing its settings.
   choice when turned off.
 - **Apply to All:** copies the frame rate limit to every other stopped instance, and Sober's settings to
   those with Sober. Resource limits are not copied.
-- **CPU limit:** the number of processor threads the instance may use.
-- **Memory limit:** slows the instance down above the limit rather than closing it.
+- **Processor threads:** the number of processor threads the instance may use.
+- **Memory:** slows the instance down above the limit rather than closing it.
   Below 2 GiB may stutter.
 
 Limits apply at the next start. The keyring option (`use_libsecret`) of Nightcap and Sober is turned
@@ -94,7 +102,7 @@ while you are not looking at it.
 - **View** on the instance page shows it in a window. So do the screen button on the card and
   the tray menu, while the desktop is open. Closing that window stops nothing.
 - A **live picture** of the desktop replaces the avatar on the card and appears on the instance
-  page. Click it to see it as large as the app's window. **Save Screenshot** is in the page's menu.
+  page. Click it to see it as large as the app's window. **Save Screenshot** is on the page too.
 - **Hide Preview**, the button on the picture, turns the pictures off for that instance and saves the
   work of making them. **Live previews** in Preferences does so for all of them.
 - **Stop** beside View closes everything on the desktop, including the game. The main Stop button
@@ -117,7 +125,8 @@ started closes too.
 ## Groups
 
 Press the tick button in the header, select instances, then **Save as Group**. Choosing
-a group makes Start All and Stop All act on that group only. Remove groups in Preferences.
+a group, above the cards, makes Start All and Stop All act on that group only. Rename a group, change
+its members or remove it in Preferences.
 
 ## Website links
 
@@ -133,7 +142,8 @@ so the instance uses its own login. A running instance has to restart to join.
 | Keys | Action |
 |---|---|
 | Ctrl+N | New instance |
-| Ctrl+F | Search, once you have six instances |
+| Ctrl+F | Search |
+| Ctrl+A | While selecting, select all shown |
 | Escape | Clear the search, or leave selection |
 | Ctrl+, | Preferences |
 | Ctrl+Q | Quit |
@@ -155,6 +165,10 @@ intoxicated run alt1                  # add a quoted Roblox link to join a game
 intoxicated stop alt1
 intoxicated start-all
 intoxicated stop-all
+intoxicated restart alt1
+intoxicated mute alt1                 # or unmute
+intoxicated volume alt1 40            # 0 to 100
+intoxicated fps alt1 144              # stopped instances only
 intoxicated rename alt1 trading       # stopped instances only
 intoxicated duplicate trading alt2    # without the login
 intoxicated runtime alt1 sober        # or nightcap; stopped instances only
@@ -178,6 +192,12 @@ service from your normal connection. It makes no other network requests.
 
 The log viewer hides login details, but it works by pattern, so check a log before you
 share it. The file on disk, `output.log`, is not filtered.
+
+## Colours
+
+Intoxicated takes its colours from pywal's `~/.cache/wal/colors.json` if you have one, and changes with it.
+Without it, it follows the light or dark style of your desktop. Icons come from the *Material Symbols
+Rounded* font if it is installed.
 
 ## Troubleshooting
 

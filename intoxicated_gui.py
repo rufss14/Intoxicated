@@ -1177,9 +1177,20 @@ class Window(Adw.ApplicationWindow):
 
         create = pill("Create Your First Instance", self.ask_create, "suggested-action")
         create.set_halign(Gtk.Align.CENTER)
-        empty = Adw.StatusPage(icon_name=APP_ID, title="No Instances Yet",
-                               description="Each instance is a separate game with its own Roblox "
-                                           "login, so you can run several at once.", child=create)
+        empty = studio.Page(width=520)
+        empty.box.set_valign(Gtk.Align.CENTER)
+        art = Path(__file__).with_name("hero.png")  # installed beside this file
+        if not art.exists():
+            art = art.parent / "data/hero.png"
+        empty.append(Gtk.Picture(file=Gio.File.new_for_path(str(art)), height_request=190,
+                                 content_fit=Gtk.ContentFit.SCALE_DOWN))
+        for text, classes in (("No Instances Yet", ("numeral", "small")),
+                              ("Each instance is a separate game with its own Roblox login, so you "
+                               "can run several at once.", ("dim",))):
+            line = studio.label(text, *classes, wrap=True, justify=Gtk.Justification.CENTER)
+            line.set_xalign(0.5)
+            empty.append(line)
+        empty.append(create)
         self.stack = Gtk.Stack()
         self.stack.add_named(empty, "empty")
         self.stack.add_named(page, "grid")

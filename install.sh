@@ -18,6 +18,7 @@ if [ "${1:-}" = remove ]; then
             echo "Warning: could not restore the Roblox link handler" >&2
     fi
     for f in $files; do rm -f "$lib/$f"; done
+    rm -f "$lib/hero.png"
     rm -rf "$lib/__pycache__"
     rmdir "$lib" 2>/dev/null || true
     for s in 48 128 512; do rm -f "$icons/${s}x$s/apps/$id.png"; done
@@ -39,6 +40,7 @@ python3 -c 'import gi; gi.require_version("Adw", "1")' 2>/dev/null ||
 # Files of other versions, which install to the same place.
 for f in android.py sober_data.py macro_bridge.py macro_data.py side_screen.py; do rm -f "$lib/$f"; done
 for f in $files; do install -Dm755 "$f" "$lib/$f"; done
+install -Dm644 data/hero.png "$lib/hero.png"
 rm -f "$icons/scalable/apps/$id.svg"  # icon used by earlier versions
 for s in 48 128 512; do install -Dm644 "data/$id-$s.png" "$icons/${s}x$s/apps/$id.png"; done
 mkdir -p "$bin" "$(dirname "$desktop")"

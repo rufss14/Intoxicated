@@ -125,8 +125,9 @@ unshare ... openbox            with our own config; also one for each "desktop e
 - **Clipboard:** neither the viewer nor the desktop gets the other's clipboard.
 - **Previews:** `serve_preview()` answers each request with an uncompressed picture. The X server
   halves its size on the GPU once or twice, because copying full pictures costs several times more.
-  It is a separate process because Xlib ends its process when the X server goes away. The app asks 15
-  times a second, 30 for the enlarged view, and only while its window can be seen.
+  It is a separate process because Xlib ends its process when the X server goes away. The app asks 5
+  times a second for the small pictures, 15 on an instance's page and 30 for the enlarged view, and only
+  for pictures that can be seen.
 - **Viewer speed:** 60 FPS, compressed. wayvnc's default is 30 FPS. 120 Hz gave an uneven
   81 FPS and no less delay. Uncompressed frames use less CPU but froze the picture for good while
   the game kept running: neatvnc 1.0.3 keeps its bandwidth estimate in an `int`, and raw frames
@@ -199,6 +200,8 @@ in `pending_fps` and is written at a later start.
 | `sober.py` | The same for Sober, including its settings file |
 | `roblox_data.py` | Reads and edits Roblox's files: frame rate, account, usage, logs, links, avatars |
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
+| `studio.py` | The app's widgets: tiles, decks, sliders and the top of a page |
+| `theme.py` | Colours, from pywal when it is there, and CSS |
 | `tests/screenshots.py` | Takes pictures of the app with made-up accounts. Those in `docs/images` are real |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |
 | `report.py` | Problem reports without private details |

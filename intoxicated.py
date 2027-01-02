@@ -6,6 +6,7 @@ Sober (sober.py), of which only one can run at a time.
 """
 import argparse
 import copy
+import datetime
 import fcntl
 import json
 import os
@@ -43,6 +44,7 @@ DEFAULT_SETTINGS = {
     "previews": True,
     "previous_handlers": {},  # set while Intoxicated handles Roblox links
     "welcomed": False,
+    "sort": "name",  # one of SORTS, for the app's cards. Pinned instances come first
 }
 DEFAULT_META = {
     "colour": "", "notes": "", "cpu_limit": 0, "memory_limit": 0,  # cores, GiB; 0 = no limit
@@ -56,8 +58,25 @@ DEFAULT_META = {
     "links": {},  # name -> Roblox link, for games and private servers
     "pending_fps": 0,  # frame-rate cap to apply at the next start; 0 = none
     "playtime": 0, "last_started": 0, "last_ended": 0,
+    "days": {},  # "2027-01-02" -> seconds played, for the last KEPT_DAYS that have any
+    "pinned": False,
     "session_open": False, "session_boot": "", "stop_requested": False, "unexpected": False,
 }
+
+SORTS = ("name", "recent", "running")
+KEPT_DAYS = 60
+
+
+def add_days(days, start, end):
+    """Add the time from start to end to days, split at each local midnight."""
+    days = dict(days)
+    while start < end:
+        day = datetime.date.fromtimestamp(start)
+        midnight = time.mktime((day + datetime.timedelta(1)).timetuple())
+        part = min(end, midnight) - start
+        days[day.isoformat()] = days.get(day.isoformat(), 0) + int(part)
+        start += part
+    return {day: days[day] for day in sorted(days)[-KEPT_DAYS:]}
 
 
 # path -> (what identifies this version of the file, its contents). The app asks for the same
@@ -202,7 +221,8 @@ class Instance:
                  or not self.ready  # it never got past the first start
                  or self.program.ended_well(roblox_data.tail(self.log, 65536)))
         self.update(session_open=False, unexpected=not clean, last_ended=int(ended),
-                    playtime=meta["playtime"] + int(ended - meta["last_started"]))
+                    playtime=meta["playtime"] + int(ended - meta["last_started"]),
+                    days=add_days(meta["days"], meta["last_started"], ended))
         return "clean" if clean else "unexpected"
 
     @property
@@ -450,7 +470,8 @@ def startable(names):
     return chosen, skipped
 
 
-def run(name, uri=None):
+def run(name, uri=None, step=lambda text: None):
+    """Start an instance. step is told what is being done, as the start goes along."""
     inst = Instance(name).require()
     with starting(inst):
         if inst.pid:
@@ -461,7 +482,7 @@ def run(name, uri=None):
             except ValueError as e:
                 raise Error(str(e)) from None
         require_free(inst)
-        start_game(inst, uri)
+        start_game(inst, uri, step)
 
 
 def session_started(inst):
@@ -469,10 +490,11 @@ def session_started(inst):
                 stop_requested=False, unexpected=False)
 
 
-def start_game(inst, uri):
+def start_game(inst, uri, step):
     name, program = inst.name, inst.program
     command = program.command(inst, uri, sound_id(inst))
     inst.settle()
+    step("Preparing files…")  # a new or repaired instance copies hundreds of megabytes
     undo_macro_mode(inst)
     seed(inst)  # Roblox's files may be missing, as in one that an earlier version ran with Sober
     if inst.meta["pending_fps"]:
@@ -480,11 +502,13 @@ def start_game(inst, uri):
 
     env = environment(inst)
     if inst.meta["separate_desktop"]:
+        step("Opening desktop…")
         desktop.start(inst)
         env = desktop.environment(inst, env)
 
     env = program.environment(inst, env, sound_id(inst))
     cmd = scope_prefix(inst) + network_prefix(program.root_prefix(inst)) + command
+    step(f"Starting {program.NAME}…")
     with open(inst.log, "w") as log:
         proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -499,11 +523,13 @@ def start_game(inst, uri):
     raise Error(f"{program.NAME} did not start: {lines[-1] if lines else 'no error message'}")
 
 
-def start_many(names, delay, progress, cancelled=lambda name: False):
+def start_many(names, delay, progress, cancelled=lambda name: False,
+               step=lambda name, text: None):
     """Start instances one after another, carrying on past failures.
 
     Calls progress(name, None) before each start and progress(name, result) after it,
     where result is True, False if cancelled(name) said to skip it, or the exception.
+    step(name, text) is told what each start is doing.
     """
     started = False
     for name in names:
@@ -516,7 +542,7 @@ def start_many(names, delay, progress, cancelled=lambda name: False):
         progress(name, None)
         started = True
         try:
-            run(name)
+            run(name, step=lambda text: step(name, text))
         except Exception as e:
             progress(name, e)
         else:

@@ -3,6 +3,7 @@ import sys
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 import zlib
@@ -140,16 +141,16 @@ class Tests(unittest.TestCase):
         path.write_text(config)
         return inst
 
-    def start(self, name, link=None):
+    def start(self, name, link=None, **options):
         """Start an instance without starting anything. Returns its command and environment."""
         game, real = mock.Mock(pid=os.getpid()), subprocess.Popen
         game.wait.side_effect = subprocess.TimeoutExpired("x", 1)
         with (mock.patch.object(app, "scope_prefix", return_value=[]),
               mock.patch.object(app.shutil, "which", side_effect=lambda tool: f"/bin/{tool}"),
               mock.patch.object(desktop, "start"),
-              mock.patch.object(app.subprocess, "Popen", side_effect=lambda cmd, **options:
-                                real(cmd, **options) if cmd[0] == "cp" else game) as popen):
-            app.run(name, link)
+              mock.patch.object(app.subprocess, "Popen", side_effect=lambda cmd, **kw:
+                                real(cmd, **kw) if cmd[0] == "cp" else game) as popen):
+            app.run(name, link, **options)
         return popen.call_args.args[0], popen.call_args.kwargs["env"]
 
     def finish_session(self, inst, log, **meta):
@@ -397,6 +398,22 @@ class Tests(unittest.TestCase):
     def test_stopped_desktop_gives_a_clear_error(self):
         with self.assertRaisesRegex(app.Error, "was stopped"):
             desktop.environment(self.make("alt"), {})
+
+    def test_playtime_is_kept_by_day_split_at_midnight(self):
+        before = time.mktime((2026, 12, 31, 23, 0, 0, 0, 0, -1))
+        days = app.add_days({}, before, before + 3 * 3600)
+        self.assertEqual(days, {"2026-12-31": 3600, "2027-01-01": 7200})
+        self.assertEqual(app.add_days(days, before, before + 60)["2026-12-31"], 3660)
+        many = app.add_days({f"2025-{n:04}": 1 for n in range(99)}, before, before + 60)
+        self.assertEqual((len(many), max(many)), (app.KEPT_DAYS, "2026-12-31"))
+
+    def test_start_tells_its_steps(self):
+        inst = self.make("alt")
+        inst.update(separate_desktop=True)
+        steps = []
+        with mock.patch.object(desktop, "environment", side_effect=lambda inst, env: env):
+            self.start("alt", step=steps.append)
+        self.assertEqual(steps, ["Preparing files…", "Opening desktop…", "Starting Nightcap…"])
 
     def test_start_many_continues_after_failure(self):
         seen = []

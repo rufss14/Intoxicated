@@ -565,7 +565,8 @@ class Card(Gtk.Box):
         self.avatar = studio.Avatar(72)
         self.preview, self.picture = preview_button(window, name, 200, 112)
         self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False,
-                               transition_type=Gtk.StackTransitionType.CROSSFADE)
+                               transition_type=Gtk.StackTransitionType.CROSSFADE,
+                                   transition_duration=400)
         self.preview.set_halign(Gtk.Align.CENTER)
         self.image.add_child(self.avatar)
         self.image.add_child(self.preview)
@@ -1369,7 +1370,8 @@ class Window(Adw.ApplicationWindow):
 
         self.flow = studio.CardGrid()
         self.results = Gtk.Stack(vhomogeneous=False,
-                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
+                                 transition_type=Gtk.StackTransitionType.CROSSFADE,
+                                     transition_duration=400)
         self.results.add_named(self.flow, "cards")
         self.results.add_named(Adw.StatusPage(
             icon_name="system-search-symbolic", title="No Results Found",
@@ -1392,7 +1394,8 @@ class Window(Adw.ApplicationWindow):
             line.set_xalign(0.5)
             empty.append(line)
         empty.append(create)
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=400)
         self.stack.add_named(empty, "empty")
         self.stack.add_named(page, "grid")
 
@@ -1408,7 +1411,7 @@ class Window(Adw.ApplicationWindow):
             button.connect("clicked", lambda _, c=callback: c())
             actions.pack_end(button)
             self.selection_buttons.append(button)
-        self.selection_bar = Gtk.Revealer(child=actions, reveal_child=False)
+        self.selection_bar = Gtk.Revealer(child=actions, reveal_child=False, transition_duration=400)
 
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(header)

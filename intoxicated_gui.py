@@ -49,6 +49,9 @@ MODES = {
 }
 
 
+SORT_NAMES = {"name": "By Name", "recent": "Last Played First", "running": "Running First"}
+
+
 def duration(seconds):
     minutes = int(seconds) // 60
     if minutes < 1:
@@ -545,13 +548,23 @@ def dependency_tile(name, command):
     return tile
 
 
-class Card(Gtk.FlowBoxChild):
+class Card(Gtk.Box):
     def __init__(self, window, name):
-        super().__init__()
-        self.name, self.shown_state = name, None
+        super().__init__(css_classes=["instance-card"], focusable=True,
+                         accessible_role=Gtk.AccessibleRole.GROUP)
+        self.name, self.shown_state, self.pinned = name, None, False
+        click = Gtk.GestureClick()  # the card's own buttons take their clicks first
+        click.connect("released", lambda gesture, n, x, y: window.card_activated(self)
+                      if self.contains(x, y) else None)
+        self.add_controller(click)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.pressed, window)
+        self.add_controller(keys)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [name])
         self.avatar = studio.Avatar(72)
         self.preview, self.picture = preview_button(window, name, 200, 112)
-        self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False)
+        self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False,
+                               transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.preview.set_halign(Gtk.Align.CENTER)
         self.image.add_child(self.avatar)
         self.image.add_child(self.preview)
@@ -584,10 +597,23 @@ class Card(Gtk.FlowBoxChild):
         self.check = Gtk.CheckButton(halign=Gtk.Align.END, valign=Gtk.Align.START, visible=False,
                                      tooltip_text=f"Select {name}")
         self.check.connect("toggled", lambda *_: window.selection_changed())
-        overlay = Gtk.Overlay(child=box, css_classes=["tile", "instance"], width_request=220)
+        self.pin = Gtk.ToggleButton(child=studio.icon("keep"), css_classes=["flat", "circular", "pin"],
+                                    halign=Gtk.Align.START, valign=Gtk.Align.START,
+                                    tooltip_text=f"Keep {name} at the Top")
+        self.pin.connect("toggled", lambda b: window.set_pinned(name, b.get_active()))
+        overlay = Gtk.Overlay(child=box, css_classes=["tile", "instance"], width_request=220,
+                              hexpand=True)
         overlay.add_overlay(self.check)
+        overlay.add_overlay(self.pin)
         self.frame = overlay
-        self.set_child(overlay)
+        self.append(overlay)
+
+    def pressed(self, _keys, key, _code, _state, window):
+        # Only for the card itself, not for a button inside it that has the focus.
+        if self.is_focus() and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            window.card_activated(self)
+            return True
+        return False
 
     def update(self, data, texture):
         window = self.button.window
@@ -598,6 +624,8 @@ class Card(Gtk.FlowBoxChild):
         state = (data.status, data.account_text, note, bool(data.pid), data.busy, data.desktop,
                  data.meta, texture, window.hint)
         preview = window.previews.textures.get(self.name)
+        self.pinned = data.meta["pinned"]
+        self.pin.set_active(self.pinned)
         self.show_preview(preview)
         self.button.data = data
         if state == self.shown_state:
@@ -608,7 +636,9 @@ class Card(Gtk.FlowBoxChild):
         self.avatar.update(data.account["display"] if data.account else data.name, texture, running)
         self.account.set_label(data.account_text)
         text, style = data.status
-        self.status.set_label("● " + text)
+        if self.status.get_label() != "● " + text:
+            self.status.set_label("● " + text)
+            studio.fade_in(self.status)
         self.status.set_css_classes(["status", style])
         self.usage.set_label(note)
         self.button.update(data)
@@ -623,7 +653,8 @@ class Card(Gtk.FlowBoxChild):
             symbol = studio.icon(MODES[mode][2], "small")
             symbol.set_tooltip_text(f"Play starts it: {MODES[mode][0]}")
             symbol.add_css_class("dim")
-            self.mode.append(symbol)
+            if mode != "window":  # the usual one needs no mark
+                self.mode.append(symbol)
         # Long names are cut off on the card, and usage figures take the place of notes.
         self.set_tooltip_text("\n".join(filter(None, (data.name, data.account_text,
                                                       data.meta["notes"]))))
@@ -713,6 +744,7 @@ class InstancePage(Adw.NavigationPage):
     def build_problems(self):
         self.problems = studio.Group("Last Session")
         self.problems.set_visible(False)
+        studio.fading(self.problems)
         self.problem_tiles = studio.tiles(min_tile=300, max_columns=1)
         self.problems.append(self.problem_tiles)
         return self.problems
@@ -727,6 +759,7 @@ class InstancePage(Adw.NavigationPage):
         hide.connect("clicked", lambda *_: self.save(preview=False))
         self.preview_row = Gtk.Overlay(child=self.preview, visible=False)
         self.preview_row.add_overlay(hide)
+        studio.fading(self.preview_row)
 
         self.modes = [m for m in core.MODES
                       if m != "tuck" or tuck.available() or data.meta["tuck_away"]]
@@ -747,6 +780,8 @@ class InstancePage(Adw.NavigationPage):
         self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button,
                                         self.tucked)
         self.needed_row, self.shown_hint = None, ""
+        for part in (self.desktop_row, self.tucked):
+            studio.fading(part)
 
         self.runtime = studio.ChoiceDeck(
             "Run with", [(p.NAME, "Any number at once" if p is nightcap else "Unstable, one at once",
@@ -851,6 +886,11 @@ class InstancePage(Adw.NavigationPage):
         notes = studio.FieldTile("Notes", data.meta["notes"], lambda text: self.save(notes=text),
                                  "What is this account for?", max_length=200)
         group.append(studio.tiles(colour, notes, min_tile=300, max_columns=2))
+        self.pinned = studio.SwitchTile("Keep at the Top", "Its card comes first", "keep",
+                                        data.meta["pinned"])
+        self.pinned.connect("notify::active",
+                            lambda r, _: self.window.set_pinned(self.name, r.get_active()))
+        group.append(self.pinned)
         self.links = studio.tiles(min_tile=220, max_columns=3)
         group.append(self.links)
         tools = []
@@ -938,6 +978,7 @@ class InstancePage(Adw.NavigationPage):
         self.show_stage()
         self.show_activity()
         self.button.update(data)
+        self.pinned.set_active(data.meta["pinned"])
 
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
@@ -1239,6 +1280,7 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title=APP_NAME, default_width=940, default_height=760,
                          width_request=360, height_request=400, css_classes=["studio"])
         self.busy, self.data, self.cards = {}, {}, {}
+        self.visible = []  # names of the cards shown, in order
         self.prefs = core.settings()
         self.hint = desktop_hint()
         self.selecting = False
@@ -1306,17 +1348,27 @@ class Window(Adw.ApplicationWindow):
                                       tooltip_text="Search (Ctrl+F)")
         self.search.connect("search-changed", lambda *_: self.filter_cards())
         self.search.connect("stop-search", lambda entry: entry.set_text(""))
-        page.append(self.search)
+        self.search.set_hexpand(True)
+        order = Gio.Menu()
+        for key, text in SORT_NAMES.items():
+            order.append(text, f"win.sort::{key}")
+        menu_button = Gtk.MenuButton(icon_name="view-sort-descending-symbolic", menu_model=order,
+                                     tooltip_text="Sort Instances")
+        self.sort = Gio.SimpleAction.new_stateful(
+            "sort", GLib.VariantType("s"), GLib.Variant("s", self.prefs["sort"]))
+        self.sort.connect("activate", self.change_sort)
+        self.add_action(self.sort)
+        bar = Gtk.Box(spacing=8)
+        bar.append(self.search)
+        bar.append(menu_button)
+        page.append(bar)
         self.group_names = [None]
         self.group = page.append(studio.ChoiceDeck("", [("All instances", "", "")], chips=True))
         self.group.connect("notify::selected", lambda *_: self.filter_cards())
 
-        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                                valign=Gtk.Align.START, activate_on_single_click=True,
-                                min_children_per_line=1, max_children_per_line=4,
-                                row_spacing=10, column_spacing=10, css_classes=["card-grid"])
-        self.flow.connect("child-activated", self.card_activated)
-        self.results = Gtk.Stack(vhomogeneous=False)
+        self.flow = studio.CardGrid()
+        self.results = Gtk.Stack(vhomogeneous=False,
+                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.results.add_named(self.flow, "cards")
         self.results.add_named(Adw.StatusPage(
             icon_name="system-search-symbolic", title="No Results Found",
@@ -1339,7 +1391,7 @@ class Window(Adw.ApplicationWindow):
             line.set_xalign(0.5)
             empty.append(line)
         empty.append(create)
-        self.stack = Gtk.Stack()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(empty, "empty")
         self.stack.add_named(page, "grid")
 
@@ -1391,11 +1443,11 @@ class Window(Adw.ApplicationWindow):
         self.keep_sound()
         for name in set(self.cards) - set(self.data):
             self.flow.remove(self.cards.pop(name))
-        for n, name in enumerate(self.data):
+        for name in self.data:
             if name not in self.cards:
                 self.cards[name] = card = Card(self, name)
                 card.check.set_visible(self.selecting)
-                self.flow.insert(card, n)
+                self.flow.add(card)
             self.cards[name].update(self.data[name], self.texture(self.data[name]))
         self.stack.set_visible_child_name("grid" if self.data else "empty")
         self.select_button.set_sensitive(bool(self.data))
@@ -1437,7 +1489,7 @@ class Window(Adw.ApplicationWindow):
             # Small pictures need no more than a few a second: each costs a copy and an upload.
             if page is self.main_page:
                 card = self.cards.get(data.name)
-                return None if card and not card.get_visible() else (2, 1 / 5)
+                return None if card and data.name not in self.visible else (2, 1 / 5)
             if isinstance(page, WallPage):
                 return 1, 1 / 5
             if getattr(page, "name", None) == data.name:
@@ -1576,10 +1628,20 @@ class Window(Adw.ApplicationWindow):
         group = self.group_names[index] if index < len(self.group_names) else None
         members = self.prefs["groups"].get(group)
         query = self.search.get_text().lower()
-        for name, card in self.cards.items():
+
+        def matches(name):
             data = self.data[name]
             text = f"{name} {data.account_text} {data.meta['notes']}".lower()
-            card.set_visible((members is None or name in members) and query in text)
+            return (members is None or name in members) and query in text
+
+        def rank(name):
+            data, order = self.data[name], self.prefs["sort"]
+            return (not data.meta["pinned"],
+                    -data.meta["last_started"] if order == "recent" else 0,
+                    not data.pid if order == "running" else False, name.lower())
+
+        self.visible = sorted((n for n in self.cards if n in self.data and matches(n)), key=rank)
+        self.flow.arrange([self.cards[n] for n in self.visible])
         shown = [self.data[n] for n in self.shown()]
         self.results.set_visible_child_name("cards" if shown else "none")
         self.start_all.set_sensitive(any(not d.pid and not d.busy for d in shown))
@@ -1587,14 +1649,23 @@ class Window(Adw.ApplicationWindow):
         self.show_summary(group, shown)
 
     def shown(self):
-        return [n for n, card in self.cards.items() if card.get_visible() and n in self.data]
+        return [n for n in self.visible if n in self.data]
+
+    def change_sort(self, action, value):
+        action.set_state(value)
+        self.set_prefs(sort=value.get_string())
+
+    def set_pinned(self, name, on):
+        data = self.data.get(name)
+        if data and data.meta["pinned"] != on:
+            self.attempt(lambda: core.Instance(name).update(pinned=on))
 
     def open_instance(self, name):
         if name in self.data:
             self.nav.pop_to_tag("main")
             self.nav.push(InstancePage(self, self.data[name]))
 
-    def card_activated(self, _flow, card):
+    def card_activated(self, card):
         if self.selecting:
             card.check.set_active(not card.check.get_active())
         else:
@@ -1837,10 +1908,11 @@ class Window(Adw.ApplicationWindow):
 
     def ask_create(self):
         names = list(self.data)
-        source = studio.ChoiceDeck(
-            "Copy settings from",
-            [(n, "", "") for n in (core.RUNTIMES[core.default_runtime()].NAME, *names)],
-            chips=True)
+        program = core.RUNTIMES[core.default_runtime()].NAME
+        choices = [(program, "Your own settings", "sports_esports"),
+                   *((n, self.data[n].account_text, "content_copy") for n in names)]
+        # Pictures while they fit in the dialog.
+        source = studio.ChoiceDeck("Copy settings from", choices, chips=len(choices) > 4)
         source.set_margin_top(12)
         picker = ColourPicker("")
 

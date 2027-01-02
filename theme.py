@@ -168,7 +168,13 @@ button.chip:checked { background: var(--i-primary); color: var(--i-on-primary); 
 .status.accent { color: var(--i-primary); }
 .status.dim-label { color: var(--i-dim); }
 
-.card-grid > flowboxchild { padding: 0; border-radius: 30px; }
+.instance-card { border-radius: 30px; }
+.instance-card:focus-visible { outline: 2px solid var(--i-primary); outline-offset: 1px; }
+button.pin { opacity: 0; transition: opacity 150ms; }
+.instance-card:hover button.pin, .instance-card:focus-within button.pin, button.pin:checked {
+  opacity: 1; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); }
+                  to { opacity: 1; transform: translateY(0); } }
 .instance { padding: 16px 12px 12px 12px; }
 .preview { padding: 0; border-radius: 14px; }
 .preview picture { border-radius: 14px; }
@@ -178,6 +184,12 @@ button.chip:checked { background: var(--i-primary); color: var(--i-on-primary); 
 .swatch.none { border: 2px dashed alpha(currentColor, .4); }
 .log { background: var(--i-base); }
 """ + "".join(f".swatch.c-{n} {{ background: {c}; }}\n" for n, c in COLOURS.items())
+
+
+# Parts of a page arrive 18 ms apart.
+STYLE += "".join(
+    f".enter-{n} {{ animation: rise 280ms cubic-bezier(.22, 1, .36, 1) {n * 18}ms backwards; }}\n"
+    for n in range(8))
 
 
 class Theme:

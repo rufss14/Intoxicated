@@ -12,6 +12,32 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 GAP = 10
+# Milliseconds, as the desktop shell times them (its config/Motion.qml). Things decelerate into
+# place, and nothing moves at rest. Adwaita jumps to the end if animations are turned off.
+ENTER, EXIT, MOVE, STAGGER, STAGGER_CAP = 280, 160, 260, 18, 160
+
+
+def tween(widget, duration, step, done=None):
+    """Play step(0 to 1), slowing down towards the end."""
+    animation = Adw.TimedAnimation.new(widget, 0, 1, duration,
+                                       Adw.CallbackAnimationTarget.new(step))
+    animation.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+    if done:
+        animation.connect("done", lambda *_: done())
+    animation.play()
+    return animation
+
+
+def fade_in(widget, duration=ENTER):
+    """Fade the widget in now, if it can be seen."""
+    if widget.get_mapped():
+        tween(widget, duration, widget.set_opacity)
+
+
+def fading(widget):
+    """Make the widget fade in every time it appears."""
+    widget.connect("map", fade_in)
+    return widget
 
 
 # --- icons ---
@@ -35,7 +61,7 @@ FALLBACK_ICONS = {
     "download": "folder-download-symbolic", "photo_camera": "camera-photo-symbolic",
     "memory": "drive-harddisk-symbolic", "speed": "power-profile-performance-symbolic",
     "chevron_right": "go-next-symbolic",
-    "crop_square": "window-maximize-symbolic", "move_to_inbox": "go-down-symbolic",
+    "crop_square": "window-maximize-symbolic", "keep": "view-pin-symbolic", "move_to_inbox": "go-down-symbolic",
     "add_link": "insert-link-symbolic", "remove": "list-remove-symbolic",
 }
 
@@ -270,6 +296,10 @@ class Page(Gtk.ScrolledWindow):
                          hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
 
     def append(self, child):
+        # The first screenful rises in, one part after another, when the page is opened.
+        count = len(list(TileLayout.children(self.box)))
+        if count < 8:
+            child.add_css_class(f"enter-{count}")
         self.box.append(child)
         return child
 
@@ -297,6 +327,149 @@ class Group(Gtk.Box):
     def set_description(self, text):
         self.description.set_label(text)
         self.description.set_visible(bool(text))
+
+
+class CardGrid(Gtk.Widget):
+    """Equal cards in as many columns as fit. They slide to new places, and fade in and out."""
+
+    def __init__(self, min_card=220, max_columns=4):
+        super().__init__(hexpand=True, valign=Gtk.Align.START)
+        self.min_card, self.max_columns = min_card, max_columns
+        self.cards, self.order = [], []
+        self.places, self.starts, self.alpha = {}, {}, {}
+        self.progress, self.animation, self.columns, self.width = 1, None, 0, 0
+
+    def add(self, card):
+        card.set_parent(self)
+        card.set_child_visible(False)
+        self.cards.append(card)
+
+    def remove(self, card):
+        self.cards.remove(card)
+        for kept in (self.places, self.starts, self.alpha):
+            kept.pop(card, None)
+        if card in self.order:
+            self.order.remove(card)
+        card.unparent()
+        self.queue_resize()
+
+    def arrange(self, cards):
+        """Show these, in this order."""
+        if cards == self.order:
+            return
+        leaving = [c for c in self.order if c not in cards]
+        entering = [c for c in cards if c not in self.order]
+        self.order = list(cards)
+        for card in entering:
+            self.places.pop(card, None)  # it has nowhere to slide from
+            card.set_child_visible(True)
+            if self.get_mapped():
+                delay = min(STAGGER * cards.index(card), STAGGER_CAP)
+                self.fade(card, 0, 1, ENTER, delay)
+            else:
+                card.set_opacity(1)
+        for card in leaving:
+            card.set_can_target(False)
+            if self.get_mapped():
+                self.fade(card, card.get_opacity(), 0, EXIT, 0, lambda c=card: self.gone(c))
+            else:
+                self.gone(card)
+        for card in cards:
+            card.set_can_target(True)
+        self.move()
+
+    def fade(self, card, start, end, duration, delay, done=None):
+        if old := self.alpha.get(card):
+            old.pause()
+        card.set_opacity(start)
+        animation = Adw.TimedAnimation.new(
+            card, start, end, duration + delay,
+            Adw.CallbackAnimationTarget.new(lambda t: card.set_opacity(
+                start + (end - start) * max(0, (t * (duration + delay) - delay) / duration))))
+        animation.set_easing(Adw.Easing.LINEAR)
+        animation.set_value_from(0)
+        animation.set_value_to(1)
+        if done:
+            animation.connect("done", lambda *_: done())
+        self.alpha[card] = animation
+        animation.play()
+
+    def gone(self, card):
+        if card not in self.order:
+            card.set_child_visible(False)
+            self.places.pop(card, None)
+
+    def move(self):
+        """Slide every card from where it is now to where it belongs."""
+        self.starts = dict(self.places)
+        if self.animation:
+            self.animation.pause()
+        self.queue_resize()
+        if not self.get_mapped() or not self.starts:
+            self.progress = 1
+            return
+        self.progress = 0
+
+        def step(value):
+            self.progress = value
+            self.queue_allocate()
+        self.animation = tween(self, MOVE, step)
+
+    def count_columns(self, width):
+        narrowest = max((c.measure(Gtk.Orientation.HORIZONTAL, -1).minimum for c in self.order),
+                        default=0)
+        tile = max(self.min_card, narrowest)
+        return max(1, min((width + GAP) // (tile + GAP), self.max_columns))
+
+    def rows(self, width):
+        columns = self.count_columns(width)
+        cell = (width - GAP * (columns - 1)) // columns
+        height = max((c.measure(Gtk.Orientation.VERTICAL, cell).natural for c in self.order),
+                     default=0)
+        for n, card in enumerate(self.order):
+            yield card, (n % columns) * (cell + GAP), (n // columns) * (height + GAP), cell, height
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            least = max((c.measure(orientation, -1).minimum for c in self.cards), default=0)
+            return least, max(least, self.min_card), -1, -1
+        width = for_size if for_size > 0 else self.min_card
+        total = max((y + h for _, _, y, _, h in self.rows(width)), default=0)
+        return total, total, -1, -1
+
+    def do_size_allocate(self, width, _height, _baseline):
+        # Resizing the window moves cards too, but only a change of columns is worth a slide.
+        columns = self.count_columns(width)
+        if self.columns and columns != self.columns and width != self.width:
+            self.starts, self.progress = dict(self.places), 0
+            GLib.idle_add(lambda: self.move() and False)
+        self.columns, self.width = columns, width
+        targets = {card: (x, y, w, h) for card, x, y, w, h in self.rows(width)}
+        for card in self.cards:
+            if not card.get_child_visible():
+                continue
+            card.measure(Gtk.Orientation.HORIZONTAL, -1)
+            if card in targets:
+                x, y, w, h = targets[card]
+                if card in self.starts and self.progress < 1:
+                    old = self.starts[card]
+                    x = round(old[0] + (x - old[0]) * self.progress)
+                    y = round(old[1] + (y - old[1]) * self.progress)
+                self.places[card] = (x, y, w, h)
+            elif card in self.places:  # fading out, where it was
+                x, y, w, h = self.places[card]
+            else:
+                continue
+            area = Gdk.Rectangle()
+            area.x, area.y, area.width, area.height = x, y, w, h
+            card.size_allocate(area, -1)
+
+    def do_dispose(self):
+        while self.cards:
+            self.cards.pop().unparent()
 
 
 # --- the top of a page ---
@@ -381,7 +554,9 @@ class Stage(Gtk.Box):
     def say(self, caption, value, line="", on=False):
         self.caption.set_label(caption)
         self.caption.set_visible(bool(caption))
-        self.value.set_label(value)
+        if value != self.value.get_label():
+            self.value.set_label(value)
+            fade_in(self.value)
         set_class(self.value, "small", len(value) > 14)
         self.line.set_label(line)
         self.line.set_visible(bool(line))

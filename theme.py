@@ -111,6 +111,8 @@ window.studio { background: var(--i-base); color: var(--i-fg); }
 .heading-black { font-size: 22px; font-weight: 900; }
 .numeral { font-size: 46px; font-weight: 900; }
 .numeral.small { font-size: 30px; }
+.stage .numeral { font-size: 26px; line-height: 1.15; }
+.stage .numeral.small { font-size: 20px; }
 .readout { font-size: 24px; font-weight: 900; }
 .strong { font-weight: 600; }
 .dim { color: var(--i-dim); }
@@ -136,10 +138,10 @@ button.tile:disabled { opacity: 1; filter: opacity(.6); }
 .tile.armed, button.tile.armed:hover {
   background: color-mix(in srgb, var(--i-section), var(--i-warning) 30%); }
 
-.stage { padding: 22px; border-radius: 30px; }
+.stage { padding: 12px 16px; border-radius: 26px; }
 .stage.on { background: var(--i-picked); color: var(--i-on-picked); }
 .stage.on .dim { color: var(--i-on-picked); opacity: .8; }
-.fact { background: alpha(var(--i-base), .55); border-radius: 16px; padding: 6px 12px; }
+.bars { color: var(--i-primary); }
 .field-tile, .slider-tile { padding: 14px; }
 
 .badge { color: var(--i-high); transition: color 150ms; }

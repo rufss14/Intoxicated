@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Desktop app for Intoxicated. Instance logic lives in intoxicated.py and roblox_data.py."""
 import os
+import datetime
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,6 @@ APP_ID = "org.intoxicated.Intoxicated"
 APP_NAME = "Intoxicated"
 LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
-LAUNCHING = ("Waiting to start…", "Starting…")
 
 
 def duration(seconds):
@@ -587,7 +587,8 @@ class InstancePage(Adw.NavigationPage):
         page = studio.Page()
         for widget in (self.build_overview(), self.build_problems(), self.build_desktop(data),
                        self.build_sound(data), self.build_settings(data),
-                       self.build_performance(data), self.build_details(data), self.build_repair()):
+                       self.build_performance(data), self.build_activity(), self.build_details(data),
+                       self.build_repair()):
             page.append(widget)
         view = Adw.ToolbarView(content=page)
         view.add_top_bar(Adw.HeaderBar())
@@ -596,7 +597,7 @@ class InstancePage(Adw.NavigationPage):
         self.remeasure()
 
     def build_overview(self):
-        self.avatar = studio.Avatar(132)
+        self.avatar = studio.Avatar(56)
         self.stage = studio.Stage(self.avatar)
         self.button = PlayButton(self.window)
         self.stage.actions.append(self.button)
@@ -782,21 +783,38 @@ class InstancePage(Adw.NavigationPage):
 
     def measured(self, text):
         self.disk_text = text
-        self.show_stage()
+        self.show_activity()
 
     def show_stage(self):
         data = self.data
-        total = data.meta["playtime"]
-        if data.meta["session_open"]:
-            total += time.time() - data.meta["last_started"]
-        last = data.meta["last_started"]
-        played = duration(total).replace("under a minute", "< 1 min")
-        facts = [(played if last else "None yet", "Playtime"),
-                 (when(last) or "Never", "Last played"), (self.disk_text, "Disk use")]
         text, _ = data.status
         line = data.usage_text or ("Desktop still open" if data.desktop_left_open
                                    else data.meta["notes"])
-        self.stage.say(data.account_text, text, line, facts, on=bool(data.pid))
+        self.stage.say(data.account_text, text, line, on=bool(data.pid))
+
+    def build_activity(self):
+        self.chart = studio.Bars()
+        self.totals = studio.label("", "caption", "dim", wrap=True)
+        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["field-tile"])
+        tile.append(studio.label("Hours played, last 14 days", "strong"))
+        tile.append(self.chart)
+        tile.append(self.totals)
+        return studio.Group("Activity", tile)
+
+    def show_activity(self):
+        data = self.data
+        days, total, last = data.meta["days"], data.meta["playtime"], data.meta["last_started"]
+        if data.meta["session_open"]:
+            days = core.add_days(days, last, time.time())
+            total += time.time() - last
+        today = datetime.date.today()
+        recent = [today - datetime.timedelta(n) for n in range(13, -1, -1)]
+        self.chart.set_values([(f"{day:%a} {day.day} {day:%b}", days.get(day.isoformat(), 0))
+                               for day in recent], duration)
+        self.totals.set_label(" · ".join((
+            f"{duration(total)} in all" if last else "Not played yet",
+            f"last played {when(last)}" if last else "never started",
+            f"{self.disk_text} on disk")))
 
     def update(self, data):
         self.data = data
@@ -804,6 +822,7 @@ class InstancePage(Adw.NavigationPage):
         self.avatar.update(data.account["display"] if data.account else data.name,
                            self.window.texture(data), bool(data.pid))
         self.show_stage()
+        self.show_activity()
         self.button.update(data)
 
         for action in self.stopped_actions:
@@ -1099,6 +1118,7 @@ class Window(Adw.ApplicationWindow):
         self.hint = desktop_hint()
         self.selecting = False
         self.cancelled = set()  # instances to stop, or not start, once their launch step ends
+        self.launching = set()  # waiting or starting, so Stop can still cancel them
         self.avatars = Avatars(lambda: self.refresh())
         self.previews = Previews(self.show_preview)
         self.sound = ThreadPoolExecutor(max_workers=1)
@@ -1147,7 +1167,7 @@ class Window(Adw.ApplicationWindow):
         header.pack_end(self.wall_button)
 
         page = studio.Page(width=1100)
-        self.stage = page.append(studio.Stage(studio.Badge("sports_esports", size=132, big=True)))
+        self.stage = page.append(studio.Stage(studio.Badge("sports_esports", size=44)))
         self.start_all = pill("Start All", lambda: self.start_together(self.shown()),
                               "suggested-action")
         self.stop_all = pill("Stop All", lambda: self.stop_many(self.shown()))
@@ -1435,7 +1455,7 @@ class Window(Adw.ApplicationWindow):
         shown = [self.data[n] for n in self.shown()]
         self.results.set_visible_child_name("cards" if shown else "none")
         self.start_all.set_sensitive(any(not d.pid and not d.busy for d in shown))
-        self.stop_all.set_sensitive(any(d.busy in LAUNCHING if d.busy else d.pid for d in shown))
+        self.stop_all.set_sensitive(any(d.name in self.launching if d.busy else d.pid for d in shown))
         self.show_summary(group, shown)
 
     def shown(self):
@@ -1576,6 +1596,8 @@ class Window(Adw.ApplicationWindow):
         failed = {}
 
         def show(name, result):
+            if result is not None:
+                self.launching.discard(name)
             if name in self.cancelled and result is not None:
                 self.cancelled.discard(name)
                 self.busy.pop(name, None)
@@ -1591,18 +1613,26 @@ class Window(Adw.ApplicationWindow):
                     failed[name] = result
                 self.refresh()
 
+        def step(name, text):
+            if name in self.launching:  # not one that is being cancelled
+                self.busy[name] = text
+                self.refresh()
+
         def done(error):
+            self.launching.difference_update(names)
             if error or failed:
                 self.show_error(error or "\n".join(f"{n}: {e}" for n, e in failed.items()))
 
         delay = self.prefs["launch_delay"]
+        self.launching.update(names)
         self.background(names, "Waiting to start…", lambda: core.start_many(
             names, delay, lambda n, r: GLib.idle_add(show, n, r),
-            lambda n: n in self.cancelled), done)
+            lambda n: n in self.cancelled, lambda n, t: GLib.idle_add(step, n, t)), done)
 
     def stop_many(self, names):
         for name in names:
-            if self.busy.get(name) in LAUNCHING:
+            if name in self.launching:
+                self.launching.discard(name)
                 self.cancelled.add(name)
                 self.busy[name] = "Cancelling…"
             elif name in self.data and self.data[name].pid:
@@ -1898,21 +1928,19 @@ class Window(Adw.ApplicationWindow):
 
     def show_summary(self, group, shown):
         running = [d for d in shown if d.pid]
-        facts = []
-        if memory := sum(d.usage[1] for d in running if d.usage):
-            facts.append((size(memory), "Memory"))
-        if cpu := [d.cpu for d in running if d.cpu is not None]:
-            facts.append((f"{sum(cpu):.0f}%", "Processor"))
         parts = [f"{len(shown)} instance{'' if len(shown) == 1 else 's'}"]
         for text, count in (("needs setup", sum(not d.ready and not d.pid for d in shown)),
                             ("closed unexpectedly",
                              sum(d.meta["unexpected"] and not d.pid for d in shown))):
             if count:
                 parts.append(f"{count} {text}")
+        if memory := sum(d.usage[1] for d in running if d.usage):
+            parts.insert(1, size(memory))
+        if cpu := [d.cpu for d in running if d.cpu is not None]:
+            parts.insert(2 if memory else 1, f"{sum(cpu):.0f}% CPU")
         self.stage.art.set_on(bool(running))
-        self.stage.say(group or "All instances",
-                       f"{len(running)} running" if running else "Nothing running",
-                       " · ".join(parts), facts, on=bool(running))
+        self.stage.say(group or "", f"{len(running)} running" if running else "Nothing running",
+                       " · ".join(parts), on=bool(running))
 
     def select_all(self, *_):
         """Select all that are shown. Returns whether the key was used."""

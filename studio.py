@@ -300,60 +300,83 @@ class Group(Gtk.Box):
 # --- the top of a page ---
 
 class StageLayout(Gtk.LayoutManager):
-    """Words on the left, a large shape on the right while there is room for both."""
-    SIDE, ROOM = 132, 500
+    """One slim row: shape, words, buttons. The buttons go below when there is no room."""
+
+    @staticmethod
+    def parts(widget):
+        art = widget.get_first_child()
+        words = art.get_next_sibling()
+        return art, words, words.get_next_sibling()
+
+    def split(self, widget, width):
+        """Return the sizes of the parts, and whether the buttons fit beside the words."""
+        art, words, actions = self.parts(widget)
+        side = art.measure(Gtk.Orientation.HORIZONTAL, -1).natural + GAP + 4
+        buttons = actions.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+        needed = words.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+        beside = width < 0 or side + min(needed, 220) + GAP + buttons <= width
+        return side, buttons, beside
 
     def do_get_request_mode(self, _widget):
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
     def do_measure(self, widget, orientation, for_size):
-        words = widget.get_first_child()
+        art, words, actions = self.parts(widget)
         if orientation == Gtk.Orientation.HORIZONTAL:
-            found = words.measure(orientation, -1)
-            return found.minimum, found.natural + self.SIDE, -1, -1
-        beside = for_size >= self.ROOM
-        found = words.measure(orientation, for_size - self.SIDE - GAP if beside else for_size)
-        height = max(found.natural, self.SIDE if beside else 0)
+            side = self.split(widget, -1)[0]
+            least = max(side + words.measure(orientation, -1).minimum,
+                        actions.measure(orientation, -1).minimum)
+            natural = (side + words.measure(orientation, -1).natural + GAP
+                       + actions.measure(orientation, -1).natural)
+            return least, max(least, natural), -1, -1
+        side, buttons, beside = self.split(widget, for_size)
+        room = for_size - side - (buttons + GAP if beside else 0)
+        text = words.measure(orientation, max(room, -1) if for_size >= 0 else -1)
+        top = max(text.natural, art.measure(orientation, -1).natural)
+        below = actions.measure(orientation, buttons if beside else for_size).natural
+        height = max(top, below) if beside else top + GAP + below
         return height, height, -1, -1
 
     def do_allocate(self, widget, width, height, _baseline):
-        words, side = widget.get_first_child(), widget.get_last_child()
-        beside = width >= self.ROOM
-        side.set_child_visible(beside)
-        left = Gdk.Rectangle()
-        left.x, left.y, left.height = 0, 0, height
-        left.width = width - self.SIDE - GAP if beside else width
-        words.size_allocate(left, -1)
+        art, words, actions = self.parts(widget)
+        side, buttons, beside = self.split(widget, width)
+        art_size = side - GAP - 4
+        below = actions.measure(Gtk.Orientation.VERTICAL, buttons if beside else width).natural
+        top = height if beside else height - below - GAP
+
+        def place(child, x, y, w, h):
+            area = Gdk.Rectangle()
+            area.x, area.y, area.width, area.height = x, y, w, h
+            child.size_allocate(area, -1)
+
+        place(art, 0, (top - art_size) // 2, art_size, art_size)
+        place(words, side, 0, width - side - (buttons + GAP if beside else 0), top)
         if beside:
-            right = Gdk.Rectangle()
-            right.x, right.y = width - self.SIDE, (height - self.SIDE) // 2
-            right.width = right.height = self.SIDE
-            side.size_allocate(right, -1)
+            place(actions, width - buttons, (height - below) // 2, buttons, below)
+        else:
+            place(actions, 0, top + GAP, width, below)
 
 
 class Stage(Gtk.Box):
-    """What the page is about, read at a glance: a caption, one large value, a line and facts."""
+    """What the page is about, read at a glance: a shape, one large value, a line and buttons."""
 
     def __init__(self, art):
         super().__init__(css_classes=["stage"])
         inner = Gtk.Box(hexpand=True)
         inner.set_layout_manager(StageLayout())
-        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        self.caption = label("", "strong", "dim")
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.caption = label("", "caption", "strong", "dim", ellipsize=Pango.EllipsizeMode.END)
         self.value = label("", "numeral")
-        self.line = label("", "dim", wrap=True)
-        self.facts = tiles(min_tile=104, max_columns=4)
-        self.facts.set_margin_top(8)
-        self.shown_facts = None
-        self.actions = Adw.WrapBox(child_spacing=GAP, line_spacing=GAP, margin_top=10)
-        for widget in (self.caption, self.value, self.line, self.facts, self.actions):
+        self.line = label("", "caption", "dim", wrap=True)
+        for widget in (self.caption, self.value, self.line):
             words.append(widget)
+        self.actions = Adw.WrapBox(child_spacing=GAP, line_spacing=GAP, valign=Gtk.Align.CENTER)
         self.art = art
-        inner.append(words)
-        inner.append(art)
+        for widget in (art, words, self.actions):
+            inner.append(widget)
         self.append(inner)
 
-    def say(self, caption, value, line="", facts=(), on=False):
+    def say(self, caption, value, line="", on=False):
         self.caption.set_label(caption)
         self.caption.set_visible(bool(caption))
         self.value.set_label(value)
@@ -361,16 +384,45 @@ class Stage(Gtk.Box):
         self.line.set_label(line)
         self.line.set_visible(bool(line))
         set_class(self, "on", on)
-        if facts != self.shown_facts:
-            self.shown_facts = facts
-            while child := self.facts.get_first_child():
-                self.facts.remove(child)
-            for number, text in facts:
-                fact = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["fact"])
-                fact.append(label(number, "strong"))
-                fact.append(label(text, "dim", "caption"))
-                self.facts.append(fact)
-            self.facts.set_visible(bool(facts))
+
+
+# --- charts ---
+
+class Bars(Gtk.Widget):
+    """A column for each (name, amount), in the widget's CSS colour. The last one is now."""
+
+    def __init__(self, height=96):
+        super().__init__(height_request=height, hexpand=True, css_classes=["bars"])
+        self.amounts = []
+
+    def set_values(self, values, describe):
+        """describe(amount) gives the words for a column's tooltip and for screen readers."""
+        amounts = [amount for _, amount in values]
+        text = "\n".join(f"{name}: {describe(amount)}" for name, amount in values if amount)
+        self.set_tooltip_text(text or "Nothing played yet")
+        self.update_property([Gtk.AccessibleProperty.LABEL], [text or "Nothing played yet"])
+        if amounts != self.amounts:
+            self.amounts = amounts
+            self.queue_draw()
+
+    def do_snapshot(self, snapshot):
+        width, height = self.get_width(), self.get_height()
+        if not self.amounts:
+            return
+        gap, count = 4, len(self.amounts)
+        column = (width - gap * (count - 1)) / count
+        most = max(*self.amounts, 3600)  # so that one short game does not fill the chart
+        colour = self.get_color()
+        for n, amount in enumerate(self.amounts):
+            tall = max(4, height * amount / most)
+            area = Graphene.Rect().init(n * (column + gap), height - tall, column, tall)
+            shape = Gsk.RoundedRect()
+            shape.init_from_rect(area, min(column / 2, tall / 2, 8))
+            faded = colour.copy()
+            faded.alpha *= 1 if amount else .18
+            snapshot.push_rounded_clip(shape)
+            snapshot.append_color(faded, area)
+            snapshot.pop()
 
 
 # --- tiles ---

@@ -281,9 +281,9 @@ class Tests(unittest.TestCase):
     def test_play_remembers_the_way(self):
         app.create("a")
         with mock.patch.object(app, "run") as run:
-            app.play("a", True)
+            app.play("a", "desktop")
             self.assertTrue(app.Instance("a").meta["separate_desktop"])
-            app.play("a", False)
+            app.play("a", "window")
             self.assertFalse(app.Instance("a").meta["separate_desktop"])
             self.assertEqual(run.call_count, 2)
         with self.assertRaises(OSError):
@@ -406,6 +406,41 @@ class Tests(unittest.TestCase):
         self.assertEqual(app.add_days(days, before, before + 60)["2026-12-31"], 3660)
         many = app.add_days({f"2025-{n:04}": 1 for n in range(99)}, before, before + 60)
         self.assertEqual((len(many), max(many)), (app.KEPT_DAYS, "2026-12-31"))
+
+    def test_mode_is_remembered_and_tucking_waits_for_setup(self):
+        inst = self.make("alt")
+        self.assertEqual(app.mode(inst.meta), "window")
+        app.set_mode("alt", "tuck")
+        self.assertEqual(app.mode(inst.meta), "tuck")
+        with (mock.patch.object(app.tuck, "available", return_value=True),
+              mock.patch.object(app.tuck, "watch_in_background") as watch):
+            self.start("alt")
+            watch.assert_not_called()  # the user has to see it to log in
+            inst.pid_file.unlink()
+            marker = inst.home / inst.program.SETUP_MARKER
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            self.start("alt")
+            watch.assert_called_once_with("alt")
+        with self.assertRaisesRegex(app.Error, "choose"):
+            app.set_mode("alt", "sideways")
+
+    def test_tuck_toggles_only_this_instances_windows(self):
+        inst = mock.Mock(pid=10)
+        inst.name = "alt"
+        here = {"pid": 11, "address": "0x1", "workspace": {"name": "2"}}
+        other = {"pid": 99, "address": "0x2", "workspace": {"name": "2"}}
+        answers = {"clients": [here, other], "activeworkspace": {"id": 3}}
+        with (mock.patch.object(app.tuck, "available", return_value=True),
+              mock.patch.object(app.tuck, "descendants", return_value={10, 11}),
+              mock.patch.object(app.tuck, "query", side_effect=answers.get),
+              mock.patch.object(app.tuck, "move") as move):
+            app.tuck.toggle(inst)
+            move.assert_called_once_with("0x1", "special:intoxicated-alt", False)
+            here["workspace"] = {"name": "special:intoxicated-alt"}
+            move.reset_mock()
+            app.tuck.toggle(inst)
+            move.assert_called_once_with("0x1", 3, True)
 
     def test_start_tells_its_steps(self):
         inst = self.make("alt")

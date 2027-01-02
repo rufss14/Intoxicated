@@ -433,14 +433,14 @@ class Driver:
         assert not page.desktop_row.get_visible()
         self.desktop.TOOLS = {"sway": "sway", "no-such-program": "some-package"}
         window.refresh()
-        assert not page.desktop.get_sensitive()
+        assert not page.desktop.is_sensitive()
         assert any(word in page.needed_row.get_subtitle()
                    for word in ("some-package", "no-such-program"))
         yield 200
         self.shot("edit-needed")
         self.desktop.TOOLS = {"sway": "sway"}
         window.refresh()
-        assert page.desktop.get_sensitive() and not page.needed_row
+        assert page.desktop.is_sensitive() and not page.needed_row
         page.desktop.set_active(True)
         yield lambda: core.Instance("main").meta["separate_desktop"] and not window.busy
         assert page.desktop_row.get_visible()
@@ -454,7 +454,7 @@ class Driver:
         self.open_desktop("main")
         yield lambda: page.problems.get_visible()
         assert page.problem_rows[0].get_title() == "Nightcap could not go online"
-        assert not page.desktop.get_sensitive()
+        assert not page.desktop.is_sensitive()
         # a live picture
         pixels = b"\x30\x70\x20\0" * (1920 * 1080)
         sizes = set()
@@ -524,10 +524,17 @@ class Driver:
         assert "main/vnc.sock" in viewed.read_text()
         yield 200
         self.shot("edit-page")
+        window.show_help()
+        yield 500
+        self.shot("edit-help")
+        window.nav.pop_to_tag("main")
+        window.open_instance("main")
+        yield 300
+        page = window.nav.get_visible_page()
         page.stop_button.emit("clicked")
         self.respond()
         yield lambda: not window.data["main"].desktop and not window.busy
-        assert page.desktop.get_sensitive() and not page.stop_button.get_visible()
+        assert page.desktop.is_sensitive() and not page.stop_button.get_visible()
         # the Play menu offers what is possible now, and remembers the way that was picked
         enabled = lambda key: page.button.group.lookup_action(key).get_enabled()
         assert enabled("normal") and enabled("separate")

@@ -23,6 +23,7 @@ import desktop
 import nightcap
 import roblox_data
 import sober
+import tuck
 from desktop import Error, start_time
 
 # What an instance can run with. Each keeps a login and settings of its own.
@@ -60,6 +61,7 @@ DEFAULT_META = {
     "playtime": 0, "last_started": 0, "last_ended": 0,
     "days": {},  # "2027-01-02" -> seconds played, for the last KEPT_DAYS that have any
     "pinned": False,
+    "tuck_away": False,  # without separate_desktop: hide its window; see tuck.py
     "session_open": False, "session_boot": "", "stop_requested": False, "unexpected": False,
 }
 
@@ -483,6 +485,9 @@ def run(name, uri=None, step=lambda text: None):
                 raise Error(str(e)) from None
         require_free(inst)
         start_game(inst, uri, step)
+        # Not before it was set up: the user has to see the first window to log in.
+        if mode(inst.meta) == "tuck" and inst.ready and tuck.available():
+            tuck.watch_in_background(name)
 
 
 def session_started(inst):
@@ -692,10 +697,27 @@ def set_separate_desktop(name, on):
         inst.require_closed().update(separate_desktop=on)
 
 
-def play(name, separate, uri=None):
+# How Play starts an instance.
+MODES = ("window", "tuck", "desktop")
+
+
+def mode(meta):
+    if meta["separate_desktop"]:
+        return "desktop"
+    return "tuck" if meta["tuck_away"] else "window"
+
+
+def set_mode(name, chosen):
+    if chosen not in MODES:
+        raise Error(f"choose {', '.join(MODES)}")
+    set_separate_desktop(name, chosen == "desktop")
+    Instance(name).update(tuck_away=chosen == "tuck")
+
+
+def play(name, chosen, uri=None, step=lambda text: None):
     """Start an instance in a chosen way, and remember that way for next time."""
-    set_separate_desktop(name, separate)
-    run(name, uri)
+    set_mode(name, chosen)
+    run(name, uri, step)
 
 
 def start_desktop(name):

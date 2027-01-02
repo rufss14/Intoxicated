@@ -30,6 +30,7 @@ import roblox_data
 import sober
 import studio
 import theme
+import tuck
 from theme import COLOURS
 from tray import Tray
 
@@ -37,6 +38,15 @@ APP_ID = "org.intoxicated.Intoxicated"
 APP_NAME = "Intoxicated"
 LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
+
+
+# mode -> (name, one line about it, icon)
+MODES = {
+    "window": ("Normal Window", "Opens on your screen, like any game", "crop_square"),
+    "tuck": ("Tucked Away", "Hidden, and as smooth as a window", "move_to_inbox"),
+    "desktop": ("Hidden Desktop", "Its own mouse and keyboard, out of your way",
+                "desktop_windows"),
+}
 
 
 def duration(seconds):
@@ -272,11 +282,13 @@ class PlayButton(Adw.Bin):
             return lambda: window.work(self.data.name, label, func, *args)
         for section in (
                 (("normal", "Play in a Normal Window",
-                  work("Starting…", core.play, False)),
-                 ("separate", "Play on a Separate Desktop",
-                  work("Starting…", core.play, True)),
+                  work("Starting…", core.play, "window")),
+                 ("tucked", "Play Tucked Away", work("Starting…", core.play, "tuck")),
+                 ("separate", "Play on a Hidden Desktop",
+                  work("Starting…", core.play, "desktop")),
                  ("link", "Join with a Link…", lambda: window.ask_link(self.data.name))),
-                (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),),
+                (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),
+                 ("window", "Show or Hide the Window", lambda: window.toggle_window(self.data.name)),),
                 (("mute", "Mute Game", lambda: window.set_muted(self.data.name, True)),
                  ("unmute", "Unmute Game", lambda: window.set_muted(self.data.name, False))),
                 (("restart", "Restart Game", work("Restarting…", core.restart)),
@@ -313,6 +325,8 @@ class PlayButton(Adw.Bin):
         self.group.lookup_action("join").set_enabled(not data.busy)
         for key, enabled in (
                 ("normal", idle and not data.desktop), ("separate", idle and not self.window.hint),
+                ("tucked", idle and not data.desktop and tuck.available()),
+                ("window", running and core.mode(data.meta) == "tuck" and tuck.available()),
                 ("link", not data.busy),
                 ("view", data.desktop and not data.busy),
                 ("mute", running and not data.meta["muted"]),
@@ -326,11 +340,87 @@ class PlayButton(Adw.Bin):
         self.content.set_label("Stop" if running else "Play")
         self.content.set_icon_name("media-playback-stop-symbolic" if running
                                    else "media-playback-start-symbolic")
-        how = " on Its Desktop" if data.meta["separate_desktop"] and not running else ""
+        how = "" if running else f" · {MODES[core.mode(data.meta)][0]}"
         self.button.set_tooltip_text(f"{'Stop' if running else 'Start'} {data.name}{how}")
         self.update_menu(data)
         self.set_sensitive(not data.busy)
         (self.button.remove_css_class if running else self.button.add_css_class)("suggested-action")
+
+
+# title -> (icon, name, what it does, what it is for, what to watch out for)
+HELP = (
+    ("Ways to Play", (
+        ("crop_square", "Normal Window", "The game opens on your screen.",
+         "Use it for the account you are playing yourself.",
+         "It takes your mouse and keyboard, like any game."),
+        ("move_to_inbox", "Tucked Away", "The same window, sent to a hidden Hyprland workspace. "
+         "The button on the card brings it back.",
+         "Use it for other accounts that should stay logged in and run smoothly.",
+         "Hyprland only. It shares your mouse and keyboard when shown. The first start stays on "
+         "screen, so that you can log in."),
+        ("desktop_windows", "Hidden Desktop", "The game gets a screen, pointer and keyboard of "
+         "its own. View shows it in a window.",
+         "Use it when nothing the game does may reach your own desktop.",
+         "View is a remote picture: less smooth than a window, and turning the camera is awkward."),
+        ("add_link", "Join with a Link", "Starts straight into a game or private server.",
+         "Save a link under a name, and it appears behind the arrow beside Play.",
+         "Anyone with a private server link can join, so keep it to yourself."),
+        ("play_arrow", "Start All", "Starts every instance shown, one after another.",
+         "Choose a group first to start only its instances.",
+         "Preferences sets the wait between starts. Only one Sober can run at a time."),
+    )),
+    ("Nightcap or Sober", (
+        ("sports_esports", "Nightcap", "Runs any number of games at once.",
+         "Use it unless you have a reason not to.", "Each program keeps a login of its own."),
+        ("science", "Sober", "Runs one game at a time.",
+         "For an account whose login is already in Sober.",
+         "Unstable here: with two, one crashes after a few minutes."),
+    )),
+)
+SHORTCUTS = (("Ctrl+N", "New instance"), ("Ctrl+F", "Search"), ("Ctrl+A", "Select all shown"),
+             ("Escape", "Clear the search, or leave selection"), ("Ctrl+,", "Preferences"),
+             ("F1", "This page"), ("Ctrl+Q", "Quit"))
+PROBLEMS = (
+    ("Missing textures or slow loading", "Clear Cache, on the instance's page."),
+    ("Roblox is broken in one instance", "Re-copy Roblox Files. The login is kept."),
+    ("Stuck at 60 FPS", "Raise the frame rate limit, then check the processor limit."),
+    ("Settings are greyed out", "Stop the instance, and its hidden desktop if it has one."),
+    ("Something else", "Report Problem saves the logs in one file. Nothing is sent."),
+)
+
+
+class HelpPage(Adw.NavigationPage):
+    def __init__(self):
+        super().__init__(title="Help", tag="help")
+        page = studio.Page(width=780)
+        for title, entries in HELP:
+            cards = []
+            for symbol, name, does, use, watch in entries:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                               css_classes=["field-tile"])
+                head = Gtk.Box(spacing=10)
+                badge = studio.Badge(symbol)
+                badge.set_on(True)
+                head.append(badge)
+                head.append(studio.label(name, "readout", wrap=True))
+                card.append(head)
+                card.append(studio.label(does, "strong", wrap=True))
+                card.append(studio.label(use, wrap=True))
+                card.append(studio.label(watch, "dim", "caption", wrap=True))
+                cards.append(card)
+            page.append(studio.Group(title, studio.tiles(*cards, min_tile=300, max_columns=2)))
+        for title, rows in (("Keyboard", SHORTCUTS), ("When Something Goes Wrong", PROBLEMS)):
+            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                           css_classes=["field-tile"])
+            for first, second in rows:
+                row = Adw.WrapBox(child_spacing=12, line_spacing=2)
+                row.append(studio.label(first, "strong", wrap=True))
+                row.append(studio.label(second, "dim", wrap=True))
+                tile.append(row)
+            page.append(studio.Group(title, tile))
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_child(view)
 
 
 class PreferencesPage(Adw.NavigationPage):
@@ -470,6 +560,8 @@ class Card(Gtk.FlowBoxChild):
         heading = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
         heading.append(self.dot)
         heading.append(self.title)
+        self.mode, self.shown_mode = Gtk.Box(), None
+        heading.append(self.mode)
         self.account = Gtk.Label(css_classes=["dim"], ellipsize=Pango.EllipsizeMode.END)
         self.status = Gtk.Label()
         self.usage = Gtk.Label(css_classes=["caption", "dim", "numeric"],
@@ -481,6 +573,11 @@ class Card(Gtk.FlowBoxChild):
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=10)
         buttons.append(self.button)
         buttons.append(self.view)
+        self.unhide = Gtk.Button(child=studio.icon("move_to_inbox"), css_classes=["circular"],
+                                 valign=Gtk.Align.CENTER,
+                                 tooltip_text=f"Show or Hide {name}'s Window")
+        self.unhide.connect("clicked", lambda *_: window.toggle_window(name))
+        buttons.append(self.unhide)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         for w in (self.image, heading, self.account, self.status, self.usage, buttons):
             box.append(w)
@@ -517,6 +614,16 @@ class Card(Gtk.FlowBoxChild):
         self.button.update(data)
         self.view.set_visible(data.desktop)
         self.view.set_sensitive(not data.busy)
+        mode = core.mode(data.meta)
+        self.unhide.set_visible(running and mode == "tuck" and tuck.available())
+        if mode != self.shown_mode:
+            self.shown_mode = mode
+            while child := self.mode.get_first_child():
+                self.mode.remove(child)
+            symbol = studio.icon(MODES[mode][2], "small")
+            symbol.set_tooltip_text(f"Play starts it: {MODES[mode][0]}")
+            symbol.add_css_class("dim")
+            self.mode.append(symbol)
         # Long names are cut off on the card, and usage figures take the place of notes.
         self.set_tooltip_text("\n".join(filter(None, (data.name, data.account_text,
                                                       data.meta["notes"]))))
@@ -621,9 +728,15 @@ class InstancePage(Adw.NavigationPage):
         self.preview_row = Gtk.Overlay(child=self.preview, visible=False)
         self.preview_row.add_overlay(hide)
 
-        self.desktop = studio.SwitchTile("Separate desktop", "", "desktop_windows",
-                                         data.meta["separate_desktop"])
-        self.desktop.connect("notify::active", self.toggle_desktop)
+        self.modes = [m for m in core.MODES
+                      if m != "tuck" or tuck.available() or data.meta["tuck_away"]]
+        self.how = studio.ChoiceDeck("How Play starts it", [MODES[m] for m in self.modes],
+                                     self.modes.index(core.mode(data.meta)))
+        self.desktop = self.how.buttons[-1]  # greyed out on its own when programs are missing
+        self.how.connect("notify::selected", self.change_mode)
+        self.tucked = studio.ActionTile("Show or Hide the Window", "It runs on a hidden workspace",
+                                        "move_to_inbox",
+                                        lambda: self.window.toggle_window(self.name), arrow=False)
         self.view_button = studio.ActionTile("View", "", "visibility",
                                              lambda: self.window.view_desktop(self.name))
         self.stop_button = studio.ActionTile(
@@ -631,7 +744,8 @@ class InstancePage(Adw.NavigationPage):
             lambda: self.window.ask_stop_desktops([self.name]), danger=True, arrow=False)
         self.show_button = studio.ActionTile("Show Preview", "A live picture of it", "visibility",
                                              lambda: self.save(preview=True), arrow=False)
-        self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button)
+        self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button,
+                                        self.tucked)
         self.needed_row, self.shown_hint = None, ""
 
         self.runtime = studio.ChoiceDeck(
@@ -645,7 +759,7 @@ class InstancePage(Adw.NavigationPage):
             desktop.MAIN_SIZES[1:].count(data.meta["desktop_size"]))
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
-        for widget in (self.preview_row, self.desktop, self.desktop_row, self.runtime, self.size):
+        for widget in (self.preview_row, self.how, self.desktop_row, self.runtime, self.size):
             group.append(widget)
         return group
 
@@ -909,7 +1023,9 @@ class InstancePage(Adw.NavigationPage):
             if self.needed_row:
                 self.desktop_group.append(self.needed_row)
         self.show_preview(self.window.previews.textures.get(self.name))
-        on = data.meta["separate_desktop"]
+        mode = core.mode(data.meta)
+        on = mode == "desktop"
+        tucked = mode == "tuck" and bool(data.pid) and tuck.available()
         locked = data.pid or data.busy or data.desktop
         why = ("Stop the desktop to change this" if data.desktop
                else "Stop this instance to change this" if data.pid else "")
@@ -920,12 +1036,20 @@ class InstancePage(Adw.NavigationPage):
                                           if data.runtime == "sober"
                                           else "Any number can run together"))
         if not data.busy:
-            self.desktop.set_active(on)  # undoes a change that could not be saved
-        self.desktop.set_sensitive(not locked and (on or not hint))
-        self.desktop.set_subtitle(why or "Runs hidden, with its own pointer and keyboard")
+            self.how.set_selected(self.modes.index(mode))  # undoes what could not be saved
+        self.how.set_sensitive(not locked)
+        self.how.set_subtitle(why or {
+            "window": "Best for the game you are playing yourself",
+            "tuck": "For games in the background. Bring the window back at any time",
+            "desktop": "For a game that must not touch your mouse or keyboard. View is less smooth",
+        }[mode])
+        self.desktop.set_sensitive(on or not hint)
         self.size.set_visible(on)
         self.size.set_sensitive(not locked)
-        self.desktop_row.set_visible(data.desktop or on)
+        self.size.set_subtitle("Smaller is lighter on your computer")
+        self.tucked.set_visible(tucked)
+        self.desktop_row.set_visible(data.desktop or on or tucked)
+        self.view_button.set_visible(data.desktop or on)
         self.view_button.set_subtitle("Desktop open, using memory" if data.desktop
                                       else "Opens the desktop")
         self.view_button.set_sensitive(not data.busy)
@@ -951,10 +1075,11 @@ class InstancePage(Adw.NavigationPage):
     def save(self, **changes):
         self.window.attempt(lambda: self.inst.update(**changes))
 
-    def toggle_desktop(self, row, _):
-        if row.get_active() != self.inst.meta["separate_desktop"]:
+    def change_mode(self, row, _):
+        chosen = self.modes[row.get_selected()]
+        if chosen != core.mode(self.inst.meta):
             # Not on the UI thread: it may wait for another desktop that is starting.
-            self.window.work(self.name, "Saving…", core.set_separate_desktop, row.get_active())
+            self.window.work(self.name, "Saving…", core.set_mode, chosen)
 
     def set_option(self, key, value):
         if self.syncing:
@@ -1152,11 +1277,14 @@ class Window(Adw.ApplicationWindow):
         new.connect("clicked", lambda *_: self.ask_create())
         header.pack_start(new)
         menu = Gio.Menu()
-        for text, action in (("Preferences", "app.preferences"), ("Welcome Guide", "app.welcome"),
+        for text, action in (("Preferences", "app.preferences"), ("Help", "app.help"),
+                             ("Welcome Guide", "app.welcome"),
                              (f"About {APP_NAME}", "app.about"), ("Quit", "app.quit")):
             menu.append(text, action)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Main Menu", primary=True))
+        header.pack_end(Gtk.Button(icon_name="help-about-symbolic", action_name="app.help",
+                                   tooltip_text="Help (F1)"))
         self.select_button = Gtk.ToggleButton(icon_name="selection-mode-symbolic",
                                               tooltip_text="Select Instances")
         self.select_button.connect("toggled", lambda b: self.set_selecting(b.get_active()))
@@ -1639,6 +1767,9 @@ class Window(Adw.ApplicationWindow):
                 self.work(name, "Stopping…", core.stop)
         self.refresh()
 
+    def toggle_window(self, name):
+        self.attempt(lambda: tuck.toggle(core.Instance(name)))
+
     def view_desktop(self, name):
         self.work(name, "Opening desktop…", core.view_desktop)
 
@@ -1871,6 +2002,11 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
         return GLib.SOURCE_REMOVE
 
+    def show_help(self):
+        if not isinstance(self.nav.get_visible_page(), HelpPage):
+            self.nav.pop_to_tag("main")
+            self.nav.push(HelpPage())
+
     def show_preferences(self):
         if isinstance(self.nav.get_visible_page(), PreferencesPage):
             return
@@ -1992,6 +2128,7 @@ class App(Adw.Application):
         for name, callback in (("about", self.show_about), ("quit", lambda *_: self.leave()),
                                ("preferences", lambda *_: self.window().show_preferences()),
                                ("welcome", lambda *_: self.window().show_welcome()),
+                               ("help", lambda *_: self.shortcut(Window.show_help)),
                                ("new-instance", lambda *_: self.shortcut(Window.ask_create)),
                                ("find", lambda *_: self.shortcut(Window.find))):
             action = Gio.SimpleAction(name=name)
@@ -2001,6 +2138,7 @@ class App(Adw.Application):
         log.connect("activate", self.view_log)
         self.add_action(log)
         self.set_accels_for_action("app.quit", ["<Control>q"])
+        self.set_accels_for_action("app.help", ["F1"])
         self.set_accels_for_action("app.preferences", ["<Control>comma"])
         self.set_accels_for_action("app.new-instance", ["<Control>n"])
         self.set_accels_for_action("app.find", ["<Control>f"])

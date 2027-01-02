@@ -34,7 +34,9 @@ FALLBACK_ICONS = {
     "description": "text-x-generic-symbolic", "cleaning_services": "edit-clear-all-symbolic",
     "download": "folder-download-symbolic", "photo_camera": "camera-photo-symbolic",
     "memory": "drive-harddisk-symbolic", "speed": "power-profile-performance-symbolic",
-    "chevron_right": "go-next-symbolic", "remove": "list-remove-symbolic",
+    "chevron_right": "go-next-symbolic",
+    "crop_square": "window-maximize-symbolic", "move_to_inbox": "go-down-symbolic",
+    "add_link": "insert-link-symbolic", "remove": "list-remove-symbolic",
 }
 
 

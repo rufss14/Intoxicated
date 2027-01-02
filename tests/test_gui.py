@@ -316,7 +316,7 @@ class Driver:
                                "+placelauncherurl:https%3A%2F%2Fx%2F%3FplaceId%3D77")
         yield 400
         self.shot("launch-join")
-        self.find(self.dialog, self.Adw.ActionRow, title="main").emit("activated")
+        self.find(self.dialog, self.gui.studio.ActionTile, title="main").emit("clicked")
         yield self.running("main")
         calls = (core.Instance("main").home / "calls").read_text()
         assert "roblox://experiences/start?placeId=77" in calls and "SECRET" not in calls
@@ -429,7 +429,7 @@ class Driver:
         assert page.fps_row.get_sensitive()
 
         # the frame rate reaches Roblox's file
-        self.find(page, self.Adw.ComboRow, title="Frame rate limit").set_selected(3)
+        self.find(page, self.gui.studio.ChoiceDeck, title="Frame rate limit").set_selected(3)
         assert not page.desktop_row.get_visible()
         self.desktop.TOOLS = {"sway": "sway", "no-such-program": "some-package"}
         window.refresh()
@@ -452,7 +452,7 @@ class Driver:
         core.Instance("main").log.write_text("Could not resolve hostname")
         core.Instance("main").update(unexpected=True)
         self.open_desktop("main")
-        assert page.problems.get_visible()
+        yield lambda: page.problems.get_visible()
         assert page.problem_rows[0].get_title() == "Nightcap could not go online"
         assert not page.desktop.get_sensitive()
         # a live picture
@@ -567,14 +567,14 @@ class Driver:
         yield lambda: core.Instance("main").runtime == "sober" and not window.busy
         page = window.nav.get_visible_page()
         assert "Unstable" in page.runtime.get_subtitle() and len(page.sober_rows) > 5
-        self.find(page, self.Adw.SwitchRow, title="Use OpenGL").set_active(True)
+        self.find(page, self.gui.studio.SwitchTile, title="Use OpenGL").set_active(True)
         page.low.set_active(True)
         assert self.gui.sober.read_config(config) == {"use_opengl": True,
                                                       "graphics_optimization_mode": "performance"}
         assert config.read_text().startswith("// comment\n")
         assert page.graphics_row.get_selected() == 0  # shows Performance
         assert not page.graphics_row.get_sensitive()
-        self.find(page, self.Adw.ComboRow, title="Frame rate limit").set_selected(3)
+        self.find(page, self.gui.studio.ChoiceDeck, title="Frame rate limit").set_selected(3)
         yield 300
         self.shot("edit-sober")
         core.set_runtime("alt", "sober")
@@ -602,13 +602,17 @@ class Driver:
         yield lambda: "fresh" not in window.data and not window.busy
 
         for name, show in (("log", lambda: window.show_log("boss")),
-                           ("preferences", window.show_preferences),
                            ("about", self.app.show_about)):
             show()
             yield 400
             self.shot(f"edit-{name}")
             self.dialog.close()
             yield lambda: not self.dialog
+
+        window.show_preferences()
+        yield 400
+        self.shot("edit-preferences")
+        window.nav.pop_to_tag("main")
 
         # with many instances: nothing widens a small window, search works, Escape leaves selecting
         for n in range(5):

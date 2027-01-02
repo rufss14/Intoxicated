@@ -93,6 +93,29 @@ class Tests(unittest.TestCase):
     def test_stopping_a_game_that_just_ended_is_not_an_error(self):
         app.kill_game(2**22 + 1)  # no such process
 
+    def test_graphics_quality_needs_roblox_settings_and_a_stopped_instance(self):
+        inst = self.make("alt")
+        self.assertIsNone(inst.quality)
+        inst.app_data.mkdir(parents=True, exist_ok=True)
+        (inst.app_data / data.FPS_FILE).write_text('<token name="SavedQualityLevel">0</token>')
+        inst.apply_quality(3)
+        self.assertEqual(inst.quality, 3)
+        self.mark_running(inst)
+        with self.assertRaises(app.Error):
+            inst.apply_quality(1)
+
+    def test_sound_and_frame_rate_from_the_command_line(self):
+        inst = self.make("alt")
+        with mock.patch.object(app, "apply_sound"):
+            self.assertEqual(app.main(["mute", "alt"]), 0)
+            self.assertTrue(inst.meta["muted"])
+            self.assertEqual(app.main(["unmute", "alt"]), 0)
+            self.assertFalse(inst.meta["muted"])
+            self.assertEqual(app.main(["volume", "alt", "40"]), 0)
+            self.assertEqual(inst.meta["volume"], 40)
+        self.assertEqual(app.main(["fps", "alt", "144"]), 0)
+        self.assertEqual(inst.fps, 144)
+
     def test_delete_needs_yes_and_stopped(self):
         app.create("alt")
         inst = app.Instance("alt")

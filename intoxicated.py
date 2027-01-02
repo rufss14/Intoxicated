@@ -174,6 +174,15 @@ class Instance:
         self.require_stopped()
         self.update(pending_fps=0 if roblox_data.write_fps(self.app_data, fps) else fps)
 
+    @property
+    def quality(self):
+        """Roblox's graphics quality, 0 for automatic, or None before it has saved settings."""
+        return roblox_data.read_quality(self.app_data)
+
+    def apply_quality(self, level):
+        self.require_stopped()
+        roblox_data.write_quality(self.app_data, level)
+
     def settle(self, ended=None):
         """Record the end of a finished session. Returns "clean", "unexpected" or None.
 
@@ -361,6 +370,17 @@ def set_muted(name, on):
     inst = Instance(name).require()
     inst.update(muted=on)
     apply_sound([inst])
+
+
+def set_volume(name, volume):
+    inst = Instance(name).require()
+    inst.update(volume=max(0, min(volume, 100)))
+    if inst.pid:
+        apply_sound([inst])
+
+
+def set_fps(name, fps):
+    Instance(name).apply_fps(fps)
 
 
 def save_link(name, title, link):
@@ -751,6 +771,14 @@ def main(argv=None):
             p.add_argument("uri", nargs="?", help="optional roblox:// link")
         if cmd == "delete":
             p.add_argument("--yes", action="store_true", help="confirm deletion")
+    for cmd, text in (("restart", "stop an instance's game and start it again"),
+                      ("mute", "mute an instance's game"), ("unmute", "unmute it")):
+        sub.add_parser(cmd, help=text).add_argument("name")
+    for cmd, value, text in (("volume", "volume", "set an instance's volume, 0 to 100"),
+                             ("fps", "fps", "set a stopped instance's frame-rate limit")):
+        p = sub.add_parser(cmd, help=text)
+        p.add_argument("name")
+        p.add_argument(value, type=int)
     p = sub.add_parser("runtime", help="choose what an instance runs with")
     p.add_argument("name")
     p.add_argument("runtime", choices=tuple(RUNTIMES), help="Sober is unstable: only one can run")
@@ -773,7 +801,9 @@ def main(argv=None):
          "create": create, "run": run, "stop": stop, "delete": delete,
          "rename": rename, "duplicate": duplicate, "start-all": start_all,
          "stop-all": stop_all, "runtime": set_runtime,
-         "desktop": desktop_command}[cmd](**args)
+         "desktop": desktop_command, "restart": restart, "volume": set_volume, "fps": set_fps,
+         "mute": lambda name: set_muted(name, True),
+         "unmute": lambda name: set_muted(name, False)}[cmd](**args)
     except (Error, sober.ConfigError, OSError, subprocess.CalledProcessError) as e:
         print(f"intoxicated: {e}", file=sys.stderr)
         return 1

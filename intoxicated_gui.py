@@ -442,7 +442,7 @@ class PreferencesPage(Adw.NavigationPage):
                  "dock_to_bottom"),
                 ("notifications", "Notifications", "Tell me when an instance stops unexpectedly",
                  "notifications"),
-                ("previews", "Live previews", "Show a small picture of each separate desktop",
+                ("previews", "Live previews", "Show a small picture of each hidden desktop",
                  "visibility"),
                 ("avatars", "Avatar pictures",
                  "Sends each account's user ID to Roblox to download its picture", "face")):
@@ -1228,7 +1228,7 @@ class WallPage(Adw.NavigationPage):
                                                 hscrollbar_policy=Gtk.PolicyType.NEVER), "wall")
         self.stack.add_named(Adw.StatusPage(
             icon_name="video-display-symbolic", title="No Desktops Open",
-            description="Play on a separate desktop to see it here."), "none")
+            description="Play on a hidden desktop to see it here."), "none")
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(Adw.HeaderBar())
         self.set_child(view)
@@ -2036,7 +2036,7 @@ class Window(Adw.ApplicationWindow):
                 dependency_tile("Sober (optional, unstable)",
                                 "" if sober.installed() else sober.INSTALL),
                 dependency_tile("pasta", "" if shutil.which("pasta") else install_hint("passt")),
-                dependency_tile("Separate desktops (optional)", desktop_hint()),
+                dependency_tile("Hidden desktops (optional)", desktop_hint()),
                 dependency_tile("Muting and volume (optional)",
                                 "" if shutil.which("pactl") else "Install pactl"),
                 min_tile=400, max_columns=1)

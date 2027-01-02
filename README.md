@@ -26,6 +26,7 @@ Each account gets its own window and its own login.
 | | |
 |---|---|
 | 👥 **One card for each account** | Log in once per account. Then press Play, or start them all together. |
+| 📥 **Tuck Away** | On Hyprland, hide a game's window and bring it back with one button. |
 | 🫥 **Hidden desktops** | Run a game out of sight, with its own mouse and keyboard. Yours stay free. |
 | 📺 **Live previews** | See what every hidden game is doing, without opening it. |
 | 🎚️ **Limits** | Set the frame rate, processor and memory for each account. |
@@ -105,7 +106,7 @@ After an update, quit Intoxicated from its menu or the tray and open it again. C
 4. Do the same for your other accounts.
 
 From then on, **Start All** opens every account. To hide a game, press the arrow beside **Play** and choose
-**Play on a Separate Desktop**.
+**Play on a Hidden Desktop**.
 
 ## Nightcap or Sober?
 

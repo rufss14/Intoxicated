@@ -21,7 +21,7 @@ Choose under **Run with** on an instance's page. New instances use Nightcap if i
 
 One Sober may run beside Nightcaps, but that is hardly tested. Each program keeps a login and settings of
 its own. After a change you log in again, and changing back brings the
-earlier login back. Stop the instance, and its separate desktop, before you change it.
+earlier login back. Stop the instance, and its hidden desktop, before you change it.
 
 Instances from a version of Intoxicated that only had Sober keep using Sober. To run several of them
 together, change them to Nightcap. If you press **Start All** with more than one on Sober, only the first
@@ -32,6 +32,14 @@ settings are on the instance's page. Nightcap has a settings window of its own; 
 instance, stop it and edit `home/.config/mocktail/config.yaml` in the instance's folder. Set the frame rate
 limit in Intoxicated instead. **Re-copy Roblox files** also brings an instance your own Nightcap's newer
 version of Roblox.
+
+## Your list
+
+**Pin** a card with the button in its corner to keep it first. The button beside Search sorts by
+name, last played or running. **Help** (F1) explains each way to play.
+
+**Activity** on an instance's page charts the hours played on each of the last 14 days. It counts
+from this version on: earlier playtime has no dates.
 
 ## Status
 
@@ -49,8 +57,18 @@ instance's page says how it is doing, with its playtime and disk use.
 
 ## Ways to play
 
-**Play** starts an instance the way you chose last. The arrow beside it has the other ways: in a
-normal window, on a separate desktop, or joining a Roblox link. While the instance runs, the arrow also
+**Play** starts an instance the way you chose last, under **How Play starts it** on its page:
+
+| Way | What happens | Use it for |
+|---|---|---|
+| **Normal Window** | The game opens on your screen | The account you are playing |
+| **Tucked Away** | The window goes to a hidden Hyprland workspace. A button on the card brings it back | Accounts that should stay logged in and run smoothly |
+| **Hidden Desktop** | The game gets a screen, pointer and keyboard of its own | Nothing it does may reach your desktop |
+
+Tucked Away needs Hyprland, and shares your mouse and keyboard when shown. The first start of an
+instance stays on screen, so that you can log in.
+
+The arrow beside Play has the other ways, and joining a Roblox link. While the instance runs, the arrow also
 offers to view its desktop or restart the game.
 
 ## Sound
@@ -93,9 +111,9 @@ Click a card to open an instance. Stop it before changing its settings.
 Limits apply at the next start. The keyring option (`use_libsecret`) of Nightcap and Sober is turned
 off in new instances, because a shared keyring could mix up logins.
 
-## Separate desktops
+## Hidden desktops
 
-Turn on **Separate desktop** to run an instance on a hidden 1920x1080 desktop. It has its own
+Choose **Hidden Desktop** to run an instance on a hidden 1920x1080 desktop. It has its own
 pointer and keyboard, so nothing on it takes focus from your windows. It keeps running
 while you are not looking at it.
 
@@ -110,6 +128,9 @@ while you are not looking at it.
   offers to stop it.
 - **Desktop size** 1280 × 720 is lighter than 1920 × 1080.
 - **Show All Desktops**, in the main window's header, appears when two or more desktops are open.
+- The desktop draws at your frame rate limit, or 60 FPS if that is lower. Raising the limit makes
+  View smoother and costs more processor. Press F8 in View for full screen.
+- View is a remote picture, so turning the camera is awkward. Use Tucked Away if you can.
 - There is no shared clipboard, so you cannot paste into the window that View opens.
 - Stop the desktop before renaming or deleting the instance, or changing the option.
 - If programs are missing, the option is greyed out and the command to install them is below it.
@@ -145,6 +166,7 @@ so the instance uses its own login. A running instance has to restart to join.
 | Ctrl+F | Search |
 | Ctrl+A | While selecting, select all shown |
 | Escape | Clear the search, or leave selection |
+| F1 | Help |
 | Ctrl+, | Preferences |
 | Ctrl+Q | Quit |
 
@@ -213,7 +235,7 @@ Rounded* font if it is installed.
 | Missing textures or slow loading | **Clear cache** on the instance page |
 | Roblox is broken in one instance | **Re-copy Roblox files**. Your login is kept |
 | Stuck at 60 FPS | Raise the frame rate limit, then check the CPU limit and your monitor's refresh rate |
-| Settings are greyed out | Stop the instance first, and its separate desktop if it has one |
+| Settings are greyed out | Stop the instance first, and its hidden desktop if it has one |
 | The app looks unchanged after an update | Quit it from its menu or the tray, then reopen it |
 
 Do not use `flatpak kill` on instances with Sober. Flatpak records the wrong process number for them. Use

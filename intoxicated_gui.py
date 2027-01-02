@@ -364,7 +364,8 @@ HELP = (
         ("desktop_windows", "Hidden Desktop", "The game gets a screen, pointer and keyboard of "
          "its own. View shows it in a window.",
          "Use it when nothing the game does may reach your own desktop.",
-         "View is a remote picture: less smooth than a window, and turning the camera is awkward."),
+         "View is a remote picture: less smooth than a window, and turning the camera is awkward. "
+         "F8 in View has full screen. A higher frame rate limit also makes View smoother."),
         ("add_link", "Join with a Link", "Starts straight into a game or private server.",
          "Save a link under a name, and it appears behind the arrow beside Play.",
          "Anyone with a private server link can join, so keep it to yourself."),

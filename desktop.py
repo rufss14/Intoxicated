@@ -236,6 +236,14 @@ def main_size(inst):
     return tuple(map(int, (size if size in MAIN_SIZES else MAIN_SIZES[0]).split("x")))
 
 
+def frame_rate(inst):
+    """Frames a second for the desktop and View: the game's own limit, and no fewer than 60.
+
+    A higher rate costs more processor while View is open, so only those who raised the limit pay.
+    """
+    return min(max(inst.fps, 60), 240)
+
+
 def _start(inst):
     for tool, package in TOOLS.items():
         if not shutil.which(tool):
@@ -247,15 +255,16 @@ def _start(inst):
     write_cookie(here / "Xauthority")
     display = free_display()
     width, height = main_size(inst)
+    rate = frame_rate(inst)
     quoted = {k: shlex.quote(str(here / k)) for k in ("Xauthority", "vnc.sock", "vncctl.sock")}
     (here / "sway.conf").write_text(f"""xwayland disable
-output HEADLESS-1 resolution {width}x{height}@60Hz position 0 0
+output HEADLESS-1 resolution {width}x{height}@{rate}Hz position 0 0
 default_border none
 default_floating_border none
 floating_maximum_size -1 x -1
 for_window [app_id=".*"] floating enable, move absolute position 0 0
 exec Xwayland :{display} -auth {quoted['Xauthority']} -geometry {width}x{height} -noreset -nolisten tcp
-exec wayvnc --config=/dev/null --disable-resizing --max-fps=60 --name={inst.name} \
+exec wayvnc --config=/dev/null --disable-resizing --max-fps={rate} --name={inst.name} \
 --socket={quoted['vncctl.sock']} \
 --unix-socket {quoted['vnc.sock']}
 """)

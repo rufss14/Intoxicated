@@ -442,6 +442,10 @@ class Tests(unittest.TestCase):
             app.tuck.toggle(inst)
             move.assert_called_once_with("0x1", 3, True)
 
+    def test_desktop_draws_as_fast_as_the_game_may(self):
+        for fps, expected in ((-1, 60), (30, 60), (144, 144), (1000, 240)):
+            self.assertEqual(desktop.frame_rate(mock.Mock(fps=fps)), expected)
+
     def test_start_tells_its_steps(self):
         inst = self.make("alt")
         inst.update(separate_desktop=True)

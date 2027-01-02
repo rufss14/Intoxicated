@@ -5,6 +5,7 @@ Each instance has its own HOME and private network. It runs with Nightcap (night
 Sober (sober.py), of which only one can run at a time.
 """
 import argparse
+import copy
 import fcntl
 import json
 import os
@@ -59,23 +60,38 @@ DEFAULT_META = {
 }
 
 
+# path -> (what identifies this version of the file, its contents). The app asks for the same
+# files many times in every refresh. A save replaces the file, so its inode changes.
+_read = {}
+
+
 def read_json(path):
     try:
-        data = json.loads(path.read_text())
+        found = os.stat(path)
+        version = found.st_ino, found.st_mtime_ns, found.st_size
+        if _read.get(path, (None,))[0] != version:
+            data = json.loads(path.read_text())
+            _read[path] = version, data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    return copy.deepcopy(_read[path][1])
 
 
 def load_json(path, defaults):
     data = read_json(path)
     return {k: data[k] if type(data.get(k)) is type(v) else v
-            for k, v in json.loads(json.dumps(defaults)).items()}
+            for k, v in copy.deepcopy(defaults).items()}
 
 
-def save_json(path, data):
-    """Save data, and keep what is there from another version, which may be used again."""
-    roblox_data.write_atomic(path, json.dumps(read_json(path) | data, indent=2) + "\n")
+def save_json(path, changes):
+    """Change some values, and keep the rest, also what another version saved there.
+
+    Locked, because the app's threads and the command line may save at the same time.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(f".{path.name}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        roblox_data.write_atomic(path, json.dumps(read_json(path) | changes, indent=2) + "\n")
 
 
 def settings():
@@ -83,7 +99,7 @@ def settings():
 
 
 def update_settings(**changes):
-    save_json(root() / "settings.json", settings() | changes)
+    save_json(root() / "settings.json", changes)
 
 
 def boot_id():
@@ -127,7 +143,7 @@ class Instance:
         return load_json(self.meta_file, DEFAULT_META)
 
     def update(self, **changes):
-        save_json(self.meta_file, self.meta | changes)
+        save_json(self.meta_file, changes)
 
     @property
     def runtime(self):
@@ -507,8 +523,11 @@ def kill_game(pid):
     # Not "flatpak kill" for Sober: pasta adds a PID namespace, so Flatpak records a PID that means
     # something else on the host. pasta's child is that namespace's init, so killing it ends the
     # whole instance, and pasta then exits.
-    for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
-        os.kill(int(child), signal.SIGKILL)
+    try:
+        for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+            os.kill(int(child), signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError):
+        pass  # it ended by itself
 
 
 def restart(name, uri=None):
@@ -688,9 +707,16 @@ def start_all():
 
 
 def stop_all():
+    failed = []
     for i in instances():
         if i.pid:
-            stop(i.name)
+            try:
+                stop(i.name)
+            except (Error, OSError) as e:
+                failed.append(i.name)
+                print(f"intoxicated: {i.name}: {e}", file=sys.stderr)
+    if failed:
+        raise Error(f"could not stop: {', '.join(failed)}")
 
 
 def desktop_command(action, name, command=None):

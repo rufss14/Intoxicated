@@ -2,6 +2,7 @@ import os
 import sys
 import subprocess
 import tempfile
+import threading
 import unittest
 import zipfile
 import zlib
@@ -48,6 +49,49 @@ class Tests(unittest.TestCase):
         for name in ("../x", "a/b", "", ".", "..", "-x", "a\n"):
             with self.assertRaises(app.Error):
                 app.Instance(name)
+
+    def test_saves_from_several_threads_all_arrive(self):
+        app.create("alt")
+        inst, failed = app.Instance("alt"), []
+
+        def save(key):
+            try:
+                for n in range(40):
+                    inst.update(**{key: n})
+            except OSError as e:
+                failed.append(e)
+        keys = ["cpu_limit", "memory_limit", "volume", "playtime"]
+        threads = [threading.Thread(target=save, args=(k,)) for k in keys]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(failed, [])
+        self.assertEqual([inst.meta[k] for k in keys], [39] * 4)
+
+    def test_meta_follows_the_file_and_cannot_be_changed_through_it(self):
+        app.create("alt")
+        inst = app.Instance("alt")
+        inst.meta["links"]["x"] = "roblox://placeId=1"
+        self.assertEqual(inst.meta["links"], {})
+        inst.meta_file.write_text('{"notes": "by hand"}')
+        self.assertEqual(inst.meta["notes"], "by hand")
+
+    def test_stop_all_carries_on_past_a_failure(self):
+        for name in ("a", "b"):
+            self.mark_running(self.make(name))
+        stopped = []
+
+        def stop(name):
+            stopped.append(name)
+            if name == "a":
+                raise app.Error("did not stop")
+        with mock.patch.object(app, "stop", stop), self.assertRaisesRegex(app.Error, "a"):
+            app.stop_all()
+        self.assertEqual(stopped, ["a", "b"])
+
+    def test_stopping_a_game_that_just_ended_is_not_an_error(self):
+        app.kill_game(2**22 + 1)  # no such process
 
     def test_delete_needs_yes_and_stopped(self):
         app.create("alt")
